@@ -531,6 +531,12 @@ static void update_external(struct osd_state *osd, struct osd_object *obj,
     bstr t = bstr0(ext->ov.data);
     ext->ass.res_x = ext->ov.res_x;
     ext->ass.res_y = ext->ov.res_y;
+
+    // Starting libass takes a while, because it looks up all fonts. Scripts tend
+    // to set empty overlays, so wait until there is something to show.
+    if (!ext->ass.render && !ext->ov.out_rc && !bstr_strip(t).len)
+        return;
+
     create_ass_track(osd, obj, &ext->ass);
 
     clear_ass(&ext->ass);
@@ -610,8 +616,10 @@ void osd_set_external(struct osd_state *osd, struct osd_external_ass *ov)
     zorder_changed |= entry->ov.z != ov->z;
     entry->ov.z = ov->z;
     entry->ov.hidden = ov->hidden;
+    entry->ov.out_rc = ov->out_rc;
 
     update_external(osd, obj, entry);
+    entry->ov.out_rc = NULL; // only valid during this call
 
     if (zorder_changed) {
         qsort(obj->externals, obj->num_externals, sizeof(obj->externals[0]),
@@ -704,7 +712,8 @@ struct sub_bitmaps *osd_object_get_bitmaps(struct osd_state *osd,
     append_ass(&obj->ass, &obj->vo_res, &obj->ass_imgs[0], &obj->changed);
     for (int n = 0; n < obj->num_externals; n++) {
         if (obj->externals[n]->ov.hidden) {
-            update_playres(&obj->externals[n]->ass, &obj->vo_res);
+            if (obj->externals[n]->ass.track)
+                update_playres(&obj->externals[n]->ass, &obj->vo_res);
             obj->ass_imgs[n + 1] = NULL;
         } else {
             append_ass(&obj->externals[n]->ass, &obj->vo_res,
