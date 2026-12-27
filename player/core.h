@@ -461,6 +461,10 @@ typedef struct MPContext {
 
     int64_t builtin_script_ids[9];
 
+    // Only used by scripting.c, on the core thread (or when it is gone).
+    struct script_thread **script_threads;
+    int num_script_threads;
+
     mp_mutex abort_lock;
 
     // --- The following fields are protected by abort_lock
@@ -666,6 +670,7 @@ struct mp_scripting {
     int (*load)(struct mp_script_args *args);
 };
 bool mp_load_scripts(struct MPContext *mpctx);
+void mp_join_scripts(struct MPContext *mpctx);
 void mp_load_builtin_scripts(struct MPContext *mpctx);
 int64_t mp_load_user_script(struct MPContext *mpctx, const char *fname);
 

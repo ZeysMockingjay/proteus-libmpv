@@ -19,6 +19,7 @@
 #include <sys/types.h>
 #include <math.h>
 #include <assert.h>
+#include <stdatomic.h>
 
 #include "config.h"
 
@@ -94,12 +95,50 @@ static void run_script(struct mp_script_args *arg)
     mpv_destroy(client);
 }
 
+struct script_thread {
+    mp_thread thread;
+    mp_thread_id id;
+    struct mp_script_args *arg;
+    atomic_bool done;
+};
+
 static MP_THREAD_VOID script_thread(void *p)
 {
-    struct mp_script_args *arg = p;
-    run_script(arg);
+    struct script_thread *t = p;
+    t->id = mp_thread_current_id();
+    run_script(t->arg);
+    // The core may be gone after this, unless it still has to join this thread.
+    atomic_store(&t->done, true);
 
     MP_THREAD_RETURN();
+}
+
+// Join the threads of scripts that have ended. With all=true, wait for the other
+// ones too. All clients must be gone in this case.
+static void join_script_threads(struct MPContext *mpctx, bool all)
+{
+    for (int n = mpctx->num_script_threads - 1; n >= 0; n--) {
+        struct script_thread *t = mpctx->script_threads[n];
+        if (!all && !atomic_load(&t->done))
+            continue;
+
+        if (mp_thread_id_equal(t->id, mp_thread_current_id())) {
+            // A C plugin destroys the core from its own thread. Leak t, because
+            // the thread still uses it.
+            mp_thread_detach(t->thread);
+        } else {
+            mp_thread_join(t->thread);
+            talloc_free(t);
+        }
+        MP_TARRAY_REMOVE_AT(mpctx->script_threads, mpctx->num_script_threads, n);
+    }
+}
+
+// Destroying its client is not the last thing that a script thread does. Wait
+// for the end of all of them, so that the host can unload libmpv.
+void mp_join_scripts(struct MPContext *mpctx)
+{
+    join_script_threads(mpctx, true);
 }
 
 static int64_t mp_load_script(struct MPContext *mpctx, const char *fname)
@@ -187,13 +226,17 @@ static int64_t mp_load_script(struct MPContext *mpctx, const char *fname)
     if (backend->no_thread) {
         run_script(arg);
     } else {
-        mp_thread thread;
-        if (mp_thread_create(&thread, script_thread, arg)) {
+        join_script_threads(mpctx, false);
+
+        struct script_thread *t = talloc_zero(NULL, struct script_thread);
+        t->arg = arg;
+        if (mp_thread_create(&t->thread, script_thread, t)) {
             mpv_destroy(arg->client);
             talloc_free(arg);
+            talloc_free(t);
             return -1;
         }
-        mp_thread_detach(thread);
+        MP_TARRAY_APPEND(mpctx, mpctx->script_threads, mpctx->num_script_threads, t);
     }
 
     return id;
