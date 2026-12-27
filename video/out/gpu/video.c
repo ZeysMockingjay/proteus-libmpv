@@ -2568,6 +2568,19 @@ static void pass_read_video(struct gl_video *p)
             tmp = *conf;
             scaler_conf_merge(&tmp, &p->opts.scaler[SCALER_SCALE], scaler_id);
             conf = &tmp;
+
+            // If the video gets smaller than the chroma planes, the main scaler
+            // removes all details that a better chroma scaler could keep.
+            // (This happens with 4K video on a 1080p screen.)
+            double xy[2];
+            get_scale_factors(p, true, xy);
+            if (img[n].type == PLANE_CHROMA &&
+                xy[0] * p->texture_w <= img[n].w + 0.5 &&
+                xy[1] * p->texture_h <= img[n].h + 0.5 &&
+                p->opts.scaler[SCALER_DSCALE].kernel.function != SCALER_BILINEAR)
+            {
+                tmp.kernel.function = SCALER_BILINEAR;
+            }
         }
 
         struct scaler *scaler = &p->scaler[scaler_id];
