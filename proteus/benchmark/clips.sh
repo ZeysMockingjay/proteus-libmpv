@@ -16,7 +16,8 @@ Style: Sign,serif,90,&H0040C0FF,&H000000FF,&H00202060,&H80000000,1,0,0,0,100,100
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 S
 for i in $(seq 0 9); do printf 'Dialogue: 0,0:00:%02d.00,0:00:%02d.00,Main,,0,0,0,,Line %d: a normal subtitle\\Nwith a second line\nDialogue: 1,0:00:%02d.00,0:00:%02d.00,Sign,,0,0,0,,{\\fad(300,300)\\move(300,200,1600,200)\\blur3\\t(\\frz20)}A sign that moves\n' $((i*2)) $((i*2+2)) $i $((i*2)) $((i*2+2)); done >> subs.ass
-film() { echo "mandelbrot=s=$1:r=24:end_scale=0.02:end_pts=700:maxiter=900,format=yuv420p$2,noise=alls=${3:-7}:allf=t"; }
+# The format is set twice, because the grain can change it
+film() { echo "mandelbrot=s=$1:r=24:end_scale=0.02:end_pts=700:maxiter=900,format=yuv420p$2,noise=alls=${3:-7}:allf=t,format=yuv420p$2"; }
 sound="sine=f=220:r=48000,volume=0.2,aformat=channel_layouts=5.1"
 make() { # name size pixels codec-options...
     local out=$1 size=$2 bits=$3 grain=$4; shift 4

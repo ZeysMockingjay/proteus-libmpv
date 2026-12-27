@@ -11,7 +11,7 @@ Films appear sooner, and the graphics chip has less to do.
 
 <br />
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="../proteus/page/comparison-dark.svg" /><img src="../proteus/page/comparison-light.svg" alt="Compared with mpv 0.42: the first picture of a film appears after 108 instead of 181 milliseconds. For each picture, the graphics chip works 6.6 instead of 9.3 milliseconds with a 1080p film, and 14.8 instead of 28.2 milliseconds with a 4K film." width="1000" /></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="../proteus/page/comparison-dark.svg" /><img src="../proteus/page/comparison-light.svg" alt="Compared with mpv 0.42: the first picture of a film appears after 95 instead of 176 milliseconds. For each picture, the graphics chip works 6.5 instead of 9.1 milliseconds with a 1080p film, and 14.2 instead of 27.8 milliseconds with a 4K film." width="1000" /></picture>
 
 <sub>Measured on a laptop from 2016 (Core i7-6500U, HD Graphics 520). [All numbers, and how to repeat the test](../proteus/benchmark/README.md)</sub>
 
