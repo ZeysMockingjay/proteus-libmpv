@@ -1917,8 +1917,10 @@ Video
         ``mpv --hwdec=vdpau --hwdec-codecs=h264,mpeg2video``
             Enable vdpau decoding for h264 and mpeg2 only.
 
-``--hwdec-threads=<N>``
-    Number of threads used for hardware decoding (default: 4). This, as opposed
+``--hwdec-threads=<auto|N>``
+    Number of threads used for hardware decoding (default: auto). ``auto`` uses
+    1 thread for VA-API, which gains nothing from more of them but would show the
+    first picture later, and 4 threads for everything else. This, as opposed
     to vd-queue, enables frame and slice threading in libavcodec. It can help
     with pipelining the decoding process and improve performance. The exact
     behavior depends on the hardware decoder API used.

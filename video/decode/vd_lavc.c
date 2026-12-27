@@ -165,7 +165,8 @@ const struct m_sub_options hwdec_conf = {
         {"hwdec-software-fallback", OPT_CHOICE(software_fallback,
             {"no", INT_MAX}, {"yes", 1}), M_RANGE(1, INT_MAX),
             .flags = UPDATE_HWDEC},
-        {"hwdec-threads", OPT_INT(hwdec_threads), M_RANGE(0, DBL_MAX)},
+        {"hwdec-threads", OPT_CHOICE(hwdec_threads, {"auto", -1}),
+            M_RANGE(0, INT_MAX)},
         {"vd-lavc-software-fallback", OPT_REPLACED("hwdec-software-fallback")},
         {0}
     },
@@ -175,7 +176,7 @@ const struct m_sub_options hwdec_conf = {
         .hwdec_api = (char *[]){"no", NULL,},
         .hwdec_codecs = "h264,vc1,hevc,vp8,vp9,av1,prores,prores_raw,ffv1,dpx,apv",
         .hwdec_extra_frames = -1,
-        .hwdec_threads = 4,
+        .hwdec_threads = -1,
     },
 };
 
@@ -874,6 +875,15 @@ static void init_avctx(struct mp_filter *vd)
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
     if (avctx->width > 8192 || avctx->height > 8192) {
         MP_ERR(vd, "Frame size too big %" PRIu32 "x%" PRIu32 ".\n", avctx->width, avctx->height);
+        if (threads < 0) {
+            // libavcodec lets only one thread at a time talk to VA-API. More of
+            // them don't decode anything faster, but each one holds back a
+            // picture after every start and seek.
+            bstr name = bstr0(ctx->hwdec.name);
+            bool vaapi = bstr_endswith0(name, "vaapi") ||
+                         bstr_endswith0(name, "vaapi-copy");
+            threads = vaapi ? 1 : 4;
+        }
         goto error;
     }
     avctx->max_pixels = 2048 * 2048;
