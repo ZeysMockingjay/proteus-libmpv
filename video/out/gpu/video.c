@@ -1376,10 +1376,29 @@ static void finish_pass_fbo(struct gl_video *p, const struct ra_fbo *fbo,
 //          FBO, if the required parameters have changed
 // w, h: required FBO target dimension, and also defines the target rectangle
 //       used for rasterization
-static void finish_pass_tex(struct gl_video *p, struct ra_tex **dst_tex,
-                            int w, int h)
+// Return a smaller variant of the FBO format, if a pass has only 1 or 2
+// components (such as subsampled chroma). It has the same precision for each
+// component, and texture reads return the same values for the missing ones.
+static const struct ra_format *get_fbo_format(struct gl_video *p, int components)
 {
-    if (!ra_tex_resize(p->ra, p->log, dst_tex, w, h, p->fbo_format)) {
+    const struct ra_format *full = p->fbo_format;
+    if (!full || components < 1 || components > 2 || strcmp(full->name, "rgba16f"))
+        return full;
+
+    const struct ra_format *fmt =
+        ra_find_named_format(p->ra, components == 1 ? "r16f" : "rg16f");
+    if (!fmt || !fmt->renderable || !fmt->linear_filter ||
+        fmt->storable != full->storable)
+        return full;
+    return fmt;
+}
+
+// Like finish_pass_tex(), but only the first "components" have to be stored.
+static void finish_pass_tex_comps(struct gl_video *p, struct ra_tex **dst_tex,
+                                  int w, int h, int components)
+{
+    const struct ra_format *fmt = get_fbo_format(p, components);
+    if (!ra_tex_resize(p->ra, p->log, dst_tex, w, h, fmt)) {
         cleanup_binds(p);
         gl_sc_reset(p->sc);
         return;
@@ -1406,6 +1425,12 @@ static void finish_pass_tex(struct gl_video *p, struct ra_tex **dst_tex,
         struct ra_fbo fbo = { .tex = *dst_tex, };
         finish_pass_fbo(p, &fbo, true, &(struct mp_rect){0, 0, w, h});
     }
+}
+
+static void finish_pass_tex(struct gl_video *p, struct ra_tex **dst_tex,
+                            int w, int h)
+{
+    finish_pass_tex_comps(p, dst_tex, w, h, 4);
 }
 
 static const char *get_tex_swizzle(struct image *img)
@@ -1943,7 +1968,7 @@ static void pass_sample_separated(struct gl_video *p, struct image src,
     GLSLF("// first pass\n");
     pass_sample_separated_gen(p->sc, scaler, 0, 1);
     GLSLF("color *= %f;\n", src.multiplier);
-    finish_pass_tex(p, &scaler->sep_fbo, src.w, h);
+    finish_pass_tex_comps(p, &scaler->sep_fbo, src.w, h, src.components);
 
     // Second pass (scale only in the x dir)
     src = image_wrap(scaler->sep_fbo, src.type, src.components);
@@ -2359,7 +2384,7 @@ static void pass_read_video(struct gl_video *p)
             GLSLF("// merging plane %d ... into %d\n", n, first);
             copy_image(p, &num, img[n]);
             pass_describe(p, "merging planes");
-            finish_pass_tex(p, &p->merge_tex[n], img[n].w, img[n].h);
+            finish_pass_tex_comps(p, &p->merge_tex[n], img[n].w, img[n].h, num);
             img[first] = image_wrap(p->merge_tex[n], img[n].type, num);
             img[n] = (struct image){0};
         }
@@ -2372,7 +2397,8 @@ static void pass_read_video(struct gl_video *p)
             GLSLF("// use_integer fix for plane %d\n", n);
             copy_image(p, &(int){0}, img[n]);
             pass_describe(p, "use_integer fix");
-            finish_pass_tex(p, &p->integer_tex[n], img[n].w, img[n].h);
+            finish_pass_tex_comps(p, &p->integer_tex[n], img[n].w, img[n].h,
+                                  img[n].components);
             img[n] = image_wrap(p->integer_tex[n], img[n].type,
                                 img[n].components);
         }
@@ -2429,7 +2455,8 @@ static void pass_read_video(struct gl_video *p)
             GLSLF("// chroma fix for rotated plane %d\n", n);
             copy_image(p, &(int){0}, img[n]);
             pass_describe(p, "chroma fix for rotated plane");
-            finish_pass_tex(p, &p->chroma_tex[n], img[n].w, img[n].h);
+            finish_pass_tex_comps(p, &p->chroma_tex[n], img[n].w, img[n].h,
+                                  img[n].components);
             img[n] = image_wrap(p->chroma_tex[n], img[n].type,
                                 img[n].components);
         }
@@ -2523,7 +2550,8 @@ static void pass_read_video(struct gl_video *p)
         if (conf->kernel.function != SCALER_BILINEAR) {
             GLSLF("// upscaling plane %d\n", n);
             pass_sample(p, img[n], scaler, conf, 1.0, p->texture_w, p->texture_h);
-            finish_pass_tex(p, &p->scale_tex[n], p->texture_w, p->texture_h);
+            finish_pass_tex_comps(p, &p->scale_tex[n], p->texture_w, p->texture_h,
+                                  img[n].components);
             img[n] = image_wrap(p->scale_tex[n], img[n].type, img[n].components);
         }
 
