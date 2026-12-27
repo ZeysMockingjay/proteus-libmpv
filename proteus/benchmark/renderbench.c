@@ -184,8 +184,8 @@ int main(int argc, char **argv)
     static GLuint queries[128];
     glGenQueries(128, queries);
     int frames = 0, gpu_n = 0, q_in = 0, q_out = 0, seek_n = 0, gaps_n = 0, done = 0, hashed = 0;
-    bool seeking = false, sought = false, held = false, playing = false, failed = false;
-    double duration = 0;
+    bool seeking = false, sought = false, held = false, playing = false, failed = false, stepping = false;
+    double duration = 0, t_hash = 0;
     uint8_t *pixels = hashes ? malloc(w * h * 4) : NULL;
     int64_t drops0 = 0, late0 = 0, dec0 = 0;
 
@@ -193,7 +193,7 @@ int main(int argc, char **argv)
         pthread_mutex_lock(&lock);
         struct timespec until;
         clock_gettime(CLOCK_MONOTONIC, &until);
-        until.tv_nsec += seeks ? 20000000 : 200000000;
+        until.tv_nsec += seeks || hashes ? 20000000 : 200000000;
         if (until.tv_nsec >= 1000000000) until.tv_sec++, until.tv_nsec -= 1000000000;
         while (!redraw && !events)
             if (pthread_cond_timedwait(&wake_up, &lock, &until)) break;
@@ -206,6 +206,7 @@ int main(int argc, char **argv)
                 if (steps && (!t_first || seeking)) fprintf(stderr, "%6.1f  %s\n", (now() - (seeking ? t_seek : t_load)) * 1e3, mpv_event_name(e->event_id));
                 if (e->event_id == MPV_EVENT_PLAYBACK_RESTART) {
                     playing = true;
+                    t_hash = now() + 0.2;
                 }
                 if (e->event_id == MPV_EVENT_SEEK && seeking) sought = true;
                 if (e->event_id == MPV_EVENT_GET_PROPERTY_REPLY && !e->error)
@@ -268,26 +269,7 @@ int main(int argc, char **argv)
                     glGetQueryObjectui64v(queries[q_out++ % 64 * 2 + 1], GL_QUERY_RESULT, &to);
                     if (t_start && gpu_n < MAX) gpu_ms[gpu_n++] = (to - from) * 1e-6;
                 }
-                if (hashes && playing) {
-                    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-                    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-                    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-                    uint64_t f = 1469598103934665603ull;
-                    for (size_t i = 0; i < (size_t)w * h / 2; i++) f = (f ^ ((uint64_t *)pixels)[i]) * 1099511628211ull;
-                    double pos = 0;
-                    mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &pos);
-                    printf("%.3f %016llx\n", pos, (unsigned long long)f);
-                    if (getenv("BENCH_DUMP") && *getenv("BENCH_DUMP")) {
-                        char name[512];
-                        snprintf(name, sizeof(name), "%s-%03d.rgba", getenv("BENCH_DUMP"), hashed);
-                        FILE *o = fopen(name, "wb");
-                        fwrite(pixels, 4, (size_t)w * h, o);
-                        fclose(o);
-                    }
-                    if (++hashed >= hashes) done = 1;
-                    const char *step[] = {"frame-step", NULL};
-                    mpv_command_async(mpv, 0, step);
-                }
+                if (picture && playing && stepping) stepping = false, t_hash = now() + 0.03;
                 if (refresh) {
                     static double next;
                     double t = now();
@@ -298,6 +280,28 @@ int main(int argc, char **argv)
         }
         double t = now();
         if (t - t_load > 20 && !t_first) failed = true, done = 1;
+        if (hashes && playing && !stepping && t > t_hash) {
+            // One step at a time, and only once its picture was drawn, or the time doesn't fit the picture
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            uint64_t f = 1469598103934665603ull;
+            for (size_t i = 0; i < (size_t)w * h / 2; i++) f = (f ^ ((uint64_t *)pixels)[i]) * 1099511628211ull;
+            double pos = 0;
+            mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &pos);
+            printf("%.3f %016llx\n", pos, (unsigned long long)f);
+            if (getenv("BENCH_DUMP") && *getenv("BENCH_DUMP")) {
+                char name[512];
+                snprintf(name, sizeof(name), "%s-%03d.rgba", getenv("BENCH_DUMP"), hashed);
+                FILE *o = fopen(name, "wb");
+                fwrite(pixels, 4, (size_t)w * h, o);
+                fclose(o);
+            }
+            if (++hashed >= hashes) done = 1;
+            const char *step[] = {"frame-step", NULL};
+            stepping = true;
+            mpv_command_async(mpv, 0, step);
+        }
         if (!t_first || hashes) continue;
         if (seeks) {
             if (!duration) mpv_get_property(mpv, "duration", MPV_FORMAT_DOUBLE, &duration);
