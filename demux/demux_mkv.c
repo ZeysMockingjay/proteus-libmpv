@@ -2555,7 +2555,6 @@ static int demux_mkv_open(demuxer_t *demuxer, enum demux_check check)
     // Read headers that come after the first cluster (i.e. require seeking).
     // Note: reading might increase ->num_headers.
     //       Likewise, ->headers might be reallocated.
-    int only_cue = -1;
     for (int n = 0; n < mkv_d->num_headers; n++) {
         struct header_elem *elem = &mkv_d->headers[n];
         if (elem->parsed)
@@ -2573,34 +2572,29 @@ static int demux_mkv_open(demuxer_t *demuxer, enum demux_check check)
                         "file?\n");
                 mkv_d->eof_warning = true;
             }
-            continue;
         }
-        only_cue = only_cue < 0 && elem->id == MATROSKA_ID_CUES;
     }
 
-    // If there's only 1 needed element, and it's the cues, defer reading.
-    if (only_cue == 1) {
-        // Read cues when they are needed, to avoid seeking on opening.
-        MP_VERBOSE(demuxer, "Deferring reading cues.\n");
-    } else {
-        // Read them by ascending position to reduce unneeded seeks.
-        // O(n^2) because the number of elements is very low.
-        while (1) {
-            struct header_elem *lowest = NULL;
-            for (int n = 0; n < mkv_d->num_headers; n++) {
-                struct header_elem *elem = &mkv_d->headers[n];
-                if (elem->parsed)
-                    continue;
-                if (!lowest || elem->pos < lowest->pos)
-                    lowest = elem;
-            }
-
-            if (!lowest)
-                break;
-
-            if (read_deferred_element(demuxer, lowest) < 0)
-                return -1;
+    // Read them by ascending position to reduce unneeded seeks.
+    // O(n^2) because the number of elements is very low.
+    while (1) {
+        struct header_elem *lowest = NULL;
+        for (int n = 0; n < mkv_d->num_headers; n++) {
+            struct header_elem *elem = &mkv_d->headers[n];
+            // The cues are only read when they are needed. With many subtitle
+            // tracks, they can be larger than everything else that has to be
+            // loaded for the first picture.
+            if (elem->parsed || elem->id == MATROSKA_ID_CUES)
+                continue;
+            if (!lowest || elem->pos < lowest->pos)
+                lowest = elem;
         }
+
+        if (!lowest)
+            break;
+
+        if (read_deferred_element(demuxer, lowest) < 0)
+            return -1;
     }
 
     if (!stream_seek(s, start_pos)) {
