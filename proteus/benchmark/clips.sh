@@ -29,3 +29,5 @@ make() { # name size pixels codec-options...
 make film-h264.mkv 1920x1080 "" 5 -c:v libx264 -preset fast -profile:v high -b:v 15M
 make film-hevc10.mkv 1920x1080 10le 5 -c:v libx265 -preset fast -b:v 10M -x265-params log-level=error
 make film-4k-hevc8.mkv 3840x2160 "" 5 -c:v libx265 -preset superfast -b:v 25M -x265-params log-level=error
+# The first one 20 times in a row, for jumps in a film that is not completely loaded yet
+[ -f film-long.mkv ] || ffmpeg -loglevel error -stream_loop 19 -i film-h264.mkv -map 0 -c copy film-long.mkv

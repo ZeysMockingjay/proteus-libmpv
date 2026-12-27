@@ -13,10 +13,14 @@ THEMES = {
 WIDTH, HEIGHT, GAP, PADDING = 1000, 196, 16, 26
 CARD = (WIDTH - 2 * GAP) / 3
 NAMES = ('mpv 0.42', 'Proteus libmpv')
+COLUMNS = 3
 CARDS = (
     ('1080p', 'first_ms', 'From opening a film to a picture', 'faster', lambda v: f'{v:.0f} ms'),
+    ('seek', 'seek_ms', 'Jumping in a film', 'faster', lambda v: f'{v:.0f} ms'),
+    ('far', 'seek_ms', 'Jumping, film on a distant server', 'faster', lambda v: f'{v:.0f} ms'),
     ('1080p', 'gpu_ms', 'Graphics work, 1080p film', 'less', lambda v: f'{v:.1f} ms'),
     ('4k', 'gpu_ms', 'Graphics work, 4K film', 'less', lambda v: f'{v:.1f} ms'),
+    ('far', 'first_ms', 'First picture from a distant server', 'faster', lambda v: f'{v:.0f} ms'),
 )
 ROWS = [(test, key, f'{what}, {film}', show)
         for test, film in (('1080p', '1080p H.264'), ('1080p-10bit', '1080p HEVC, 10 bit'), ('4k', '4K HEVC'))
@@ -25,7 +29,12 @@ ROWS = [(test, key, f'{what}, {film}', show)
             ('gpu_ms', 'Graphics chip for each picture', lambda v: f'{v:.1f} ms'),
             ('cpu_percent', 'Processor', lambda v: f'{v:.1f} %'),
             ('memory_mb', 'Memory', lambda v: f'{v:.0f} MB'))]
-ROWS.append(('seek', 'seek_ms', 'Seek, 1080p H.264', lambda v: f'{v:.0f} ms'))
+ROWS += [(test, key, label, lambda v: f'{v:.0f} ms') for test, key, label in (
+    ('seek', 'seek_ms', 'Jump, 1080p H.264'),
+    ('seek-10bit', 'seek_ms', 'Jump, 1080p HEVC, 10 bit'),
+    ('far', 'first_ms', 'First picture, distant server'),
+    ('far-resume', 'first_ms', 'First picture in the middle of the film, distant server'),
+    ('far', 'seek_ms', 'Jump, distant server'))]
 
 
 def claim(old, new, word):
@@ -38,16 +47,17 @@ def claim(old, new, word):
 
 
 def card(theme, index, label, head, rows):
-    x = index * (CARD + GAP)
+    row, column = divmod(index, COLUMNS)
+    x, top = column * (CARD + GAP), row * (HEIGHT + GAP)
     left, right = x + PADDING, x + CARD - PADDING
     longest = max(value for _, value, _ in rows)
     parts = [
-        f'<rect x="{x:.1f}" width="{CARD:.1f}" height="{HEIGHT}" rx="16" fill="{theme["card"]}"/>',
-        f'<text x="{left:.1f}" y="36" font-size="15" fill="{theme["dim"]}">{label}</text>',
-        f'<text x="{left:.1f}" y="74" font-size="32" font-weight="500" letter-spacing="-0.6" fill="{theme["own"]}">{head}</text>',
+        f'<rect x="{x:.1f}" y="{top}" width="{CARD:.1f}" height="{HEIGHT}" rx="16" fill="{theme["card"]}"/>',
+        f'<text x="{left:.1f}" y="{top + 36}" font-size="15" fill="{theme["dim"]}">{label}</text>',
+        f'<text x="{left:.1f}" y="{top + 74}" font-size="32" font-weight="500" letter-spacing="-0.6" fill="{theme["own"]}">{head}</text>',
     ]
     for place, (name, value, text) in enumerate(rows):
-        own, line = place == 1, 116 + place * 38
+        own, line = place == 1, top + 116 + place * 38
         look = f'font-size="15" fill="{theme["text" if own else "dim"]}"' + (' font-weight="600"' if own else '')
         parts += [
             f'<text x="{left:.1f}" y="{line}" {look}>{name}</text>',
@@ -72,7 +82,9 @@ content = []
 for test, key, label, word, show in CARDS:
     _, (old, new) = compare(test, key)
     content.append((label, claim(old, new, word), ((NAMES[0], old, show(old)), (NAMES[1], new, show(new)))))
+lines = -(-len(CARDS) // COLUMNS)
+total = lines * HEIGHT + (lines - 1) * GAP
 for name, theme in THEMES.items():
     body = '\n'.join(card(theme, i, *c) for i, c in enumerate(content))
     (HERE.parent / 'page' / f'comparison-{name}.svg').write_text(
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{HEIGHT}" viewBox="0 0 {WIDTH} {HEIGHT}" font-family="{FONT}">\n{body}\n</svg>\n')
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{total}" viewBox="0 0 {WIDTH} {total}" font-family="{FONT}">\n{body}\n</svg>\n')

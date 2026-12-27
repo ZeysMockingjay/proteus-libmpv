@@ -4,6 +4,7 @@
 //   renderbench [options] file [mpv-option=value ...]
 //     --seconds N   stop after N seconds of measuring (default 6)
 //     --warmup N    seconds before the measuring starts (default 1)
+//     --pause N     seconds between two jumps (default 0.7)
 //     --size WxH    size of the picture that is drawn into (default 1920x1080)
 //     --fast        play as fast as possible instead of in real time
 //     --seeks N     measure N seeks instead of playing
@@ -74,7 +75,7 @@ static void *proc(void *ctx, const char *name) { return (void *)eglGetProcAddres
 
 int main(int argc, char **argv)
 {
-    double seconds = 6, warmup = 1, refresh = 0;
+    double seconds = 6, warmup = 1, refresh = 0, pause_s = 0.7, t_last = 0, t_hold = 0;
     int w = 1920, h = 1080, seeks = 0, hashes = 0, advanced = 0, block = 1, fast = 0, a = 1;
     for (; a < argc && !strncmp(argv[a], "--", 2); a++) {
         const char *o = argv[a] + 2;
@@ -84,6 +85,7 @@ int main(int argc, char **argv)
         else if (a + 1 >= argc) die("missing value");
         else if (!strcmp(o, "seconds")) seconds = atof(argv[++a]);
         else if (!strcmp(o, "warmup")) warmup = atof(argv[++a]);
+        else if (!strcmp(o, "pause")) pause_s = atof(argv[++a]);
         else if (!strcmp(o, "refresh")) refresh = atof(argv[++a]);
         else if (!strcmp(o, "size")) sscanf(argv[++a], "%dx%d", &w, &h);
         else if (!strcmp(o, "seeks")) seeks = atoi(argv[++a]);
@@ -93,6 +95,7 @@ int main(int argc, char **argv)
     if (a >= argc)
         die("no file");
     // The list of drawing steps is only available in this mode
+    bool steps = getenv("BENCH_STEPS") && *getenv("BENCH_STEPS");
     bool passes = getenv("BENCH_PASSES") && *getenv("BENCH_PASSES");
     if (passes) advanced = 1;
     const char *file = argv[a++];
@@ -179,7 +182,7 @@ int main(int argc, char **argv)
     static GLuint queries[128];
     glGenQueries(128, queries);
     int frames = 0, gpu_n = 0, q_in = 0, q_out = 0, seek_n = 0, gaps_n = 0, done = 0, hashed = 0;
-    bool seeking = false, playing = false, failed = false;
+    bool seeking = false, sought = false, held = false, playing = false, failed = false;
     double duration = 0;
     uint8_t *pixels = hashes ? malloc(w * h * 4) : NULL;
     int64_t drops0 = 0, late0 = 0, dec0 = 0;
@@ -188,7 +191,7 @@ int main(int argc, char **argv)
         pthread_mutex_lock(&lock);
         struct timespec until;
         clock_gettime(CLOCK_MONOTONIC, &until);
-        until.tv_nsec += 200000000;
+        until.tv_nsec += seeks ? 20000000 : 200000000;
         if (until.tv_nsec >= 1000000000) until.tv_sec++, until.tv_nsec -= 1000000000;
         while (!redraw && !events)
             if (pthread_cond_timedwait(&wake_up, &lock, &until)) break;
@@ -198,13 +201,11 @@ int main(int argc, char **argv)
 
         if (ev) {
             for (mpv_event *e; (e = mpv_wait_event(mpv, 0))->event_id;) {
+                if (steps && (!t_first || seeking)) fprintf(stderr, "%6.1f  %s\n", (now() - (seeking ? t_seek : t_load)) * 1e3, mpv_event_name(e->event_id));
                 if (e->event_id == MPV_EVENT_PLAYBACK_RESTART) {
                     playing = true;
-                    if (seeking) {
-                        seeking = false;
-                        seek_ms[seek_n++] = (now() - t_seek) * 1e3;
-                    }
                 }
+                if (e->event_id == MPV_EVENT_SEEK && seeking) sought = true;
                 if (e->event_id == MPV_EVENT_GET_PROPERTY_REPLY && !e->error)
                     fprintf(stderr, "%s\n", *(char **)((mpv_event_property *)e->data)->data);
                 if (e->event_id == MPV_EVENT_LOG_MESSAGE) {
@@ -227,6 +228,9 @@ int main(int argc, char **argv)
                 mpv_render_param params[] = {
                     {MPV_RENDER_PARAM_OPENGL_FBO, &target}, {MPV_RENDER_PARAM_FLIP_Y, &flip},
                     {MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, &block}, {0}};
+                mpv_render_frame_info info = {0};
+                mpv_render_context_get_info(rc, (mpv_render_param){MPV_RENDER_PARAM_NEXT_FRAME_INFO, &info});
+                bool picture = (info.flags & MPV_RENDER_FRAME_INFO_PRESENT) && !(info.flags & MPV_RENDER_FRAME_INFO_REDRAW);
                 bool ask = q_in - q_out < 60;
                 if (ask) glQueryCounter(queries[q_in % 64 * 2], GL_TIMESTAMP);
                 double before = now();
@@ -234,7 +238,20 @@ int main(int argc, char **argv)
                 double after = now();
                 if (ask) glQueryCounter(queries[q_in++ % 64 * 2 + 1], GL_TIMESTAMP);
                 glFlush();
-                if (!t_first && playing) t_first = after - t_load;
+                if (steps && (!t_first || seeking)) fprintf(stderr, "%6.1f  drawing took %.1f, picture: %d, flags %d\n", (after - (seeking ? t_seek : t_load)) * 1e3, (after - before) * 1e3, picture, (int)info.flags);
+                if (picture && (!t_first || sought)) {
+                    glFinish();     // the picture is only there once the graphics chip is done
+                    if (!t_first) {
+                        t_first = now() - t_load;
+                        if (steps) fprintf(stderr, "%6.1f  the graphics chip is done\n", t_first * 1e3);
+                    } else {
+                        seeking = sought = false;
+                        t_last = now();
+                        held = false;
+                        mpv_set_property_async(mpv, 0, "pause", MPV_FORMAT_FLAG, &(int){0});
+                        seek_ms[seek_n++] = (t_last - t_seek) * 1e3;
+                    }
+                }
                 if (t_start && frames < MAX) {
                     render_ms[frames++] = (after - before) * 1e3;
                     if (last) gaps[gaps_n++] = (after - last) * 1e3;
@@ -283,7 +300,11 @@ int main(int argc, char **argv)
         if (seeks) {
             if (!duration) mpv_get_property(mpv, "duration", MPV_FORMAT_DOUBLE, &duration);
             if (seek_n >= seeks) done = 1;
-            else if (!seeking && t - t_load > t_first + 0.3) {
+            else if (!seeking && !held && t - t_load > t_first + 0.3 && t - t_last > pause_s) {
+                // Hold the film first, or a picture from before the jump could be taken for the new one
+                mpv_set_property_async(mpv, 0, "pause", MPV_FORMAT_FLAG, &(int){1});
+                held = true, t_hold = t;
+            } else if (!seeking && held && t - t_hold > 0.15) {
                 char to[32];
                 snprintf(to, sizeof(to), "%.3f", duration * (0.05 + 0.85 * fmod(seek_n * 0.618034 + 0.3, 1)));
                 const char *seek[] = {"seek", to, "absolute", NULL};
