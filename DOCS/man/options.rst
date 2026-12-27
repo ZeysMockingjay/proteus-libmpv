@@ -5937,6 +5937,14 @@ TLS/connection diagnostics), set ``--msg-level=curl=trace``.
     full speed but a single long-lived connection is rate-limited. Ignored for
     non-seekable streams.
 
+``--curl-second-connection=<yes|no>``
+    Use a second HTTP connection for media files (default: no). While the file is
+    opened, it fetches the last 64 KiB, where Matroska and MP4 files often have
+    their index. Later, it stays open for the next seek, which doesn't have to
+    wait for a new connection then. This makes seeking and starting in the middle
+    of a file about twice as fast if the server is not in the same network.
+    Don't use this with servers which allow only one connection at a time.
+
 DVB
 ---
 
