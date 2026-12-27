@@ -211,6 +211,8 @@ typedef struct mkv_demuxer {
     mkv_index_t *indexes;
     size_t num_indexes;
     bool index_complete;
+    bool index_has_gap;     // only started in the middle of the file
+    bool cues_requested;    // being loaded in the background
 
     int edition_id;
 
@@ -1076,13 +1078,21 @@ static void add_block_position(demuxer_t *demuxer, struct mkv_track *track,
     track->last_index_entry = mkv_d->num_indexes - 1;
 }
 
+static void clear_index(demuxer_t *demuxer)
+{
+    mkv_demuxer_t *mkv_d = demuxer->priv;
+    mkv_d->num_indexes = 0;
+    mkv_d->index_has_durations = false;
+    for (int n = 0; n < mkv_d->num_tracks; n++)
+        mkv_d->tracks[n]->last_index_entry = (size_t)-1;
+}
+
 static void add_cues(demuxer_t *demuxer, struct ebml_cues *cues)
 {
     mkv_demuxer_t *mkv_d = demuxer->priv;
 
     // Discard incremental index.
-    mkv_d->num_indexes = 0;
-    mkv_d->index_has_durations = false;
+    clear_index(demuxer);
 
     for (int i = 0; i < cues->n_cue_point; i++) {
         struct ebml_cue_point *cuepoint = &cues->cue_point[i];
@@ -1571,13 +1581,166 @@ static struct header_elem *find_deferred_cues(demuxer_t *demuxer, int64_t *len)
 // Load the cues in the background, so that the first seek doesn't have to.
 static void demux_mkv_buffered(struct demuxer *demuxer)
 {
+    mkv_demuxer_t *mkv_d = demuxer->priv;
     int64_t len;
     struct header_elem *cues = find_deferred_cues(demuxer, &len);
     if (!cues || !demuxer->stream->is_network)
         return;
     struct stream_fetch_range range = {cues->pos, len};
-    if (stream_control(demuxer->stream, STREAM_CTRL_FETCH_RANGE, &range) == STREAM_OK)
+    if (stream_control(demuxer->stream, STREAM_CTRL_FETCH_RANGE, &range) == STREAM_OK) {
         MP_VERBOSE(demuxer, "Loading the cues in the background.\n");
+        mkv_d->cues_requested = true;
+    }
+}
+
+// Size of the CuePoint element at the start of buf, 0 if there is none (or if it
+// is cut off).
+static size_t cue_point_size(bstr buf)
+{
+    // CuePoint, its size (1 or 2 bytes are used in practice), CueTime
+    if (buf.len < 5 || buf.start[0] != 0xBB)
+        return 0;
+    size_t head, len;
+    if (buf.start[1] & 0x80) {
+        head = 2;
+        len = buf.start[1] & 0x7F;
+    } else if (buf.start[1] & 0x40) {
+        head = 3;
+        len = (buf.start[1] & 0x3F) << 8 | buf.start[2];
+    } else {
+        return 0;
+    }
+    if (len < 3 || head + len > buf.len || buf.start[head] != 0xB3 ||
+        buf.start[head + 1] < 0x81 || buf.start[head + 1] > 0x88)
+        return 0;
+    return head + len;
+}
+
+// Read a part of the cues, and parse all CuePoints that are completely in it.
+// Returns the position of the first one in the part, or -1.
+static int64_t read_cues_part(demuxer_t *demuxer, int64_t pos, int64_t len,
+                              struct ebml_parse_ctx *parse_ctx,
+                              struct ebml_cues *cues)
+{
+    stream_t *s = demuxer->stream;
+    int64_t res = -1;
+
+    struct stream_fetch_range range = {pos, len, .urgent = true};
+    stream_control(s, STREAM_CTRL_FETCH_RANGE, &range);
+    if (!stream_seek(s, pos))
+        return -1;
+
+    // Make it a complete element again, with a size of 8 bytes.
+    uint8_t *data = talloc_size(NULL, 8 + len);
+    if (stream_read(s, data + 8, len) != len)
+        goto done;
+
+    for (int64_t start = 0; start < len; start++) {
+        bstr rest = {data + 8 + start, len - start};
+        int num = 0;
+        size_t size;
+        while ((size = cue_point_size(rest))) {
+            rest = bstr_cut(rest, size);
+            num++;
+        }
+        // Something else can look like a CuePoint, but not that often in a row.
+        if (num < 8)
+            continue;
+
+        uint8_t *elem = data + start;
+        size_t elem_len = rest.start - (elem + 8);
+        AV_WB64(elem, elem_len | 1ULL << 56);
+        struct stream *mem = stream_memory_open(demuxer->global, elem, 8 + elem_len);
+        if (ebml_read_element(mem, parse_ctx, cues, &ebml_cues_desc) >= 0 &&
+            !parse_ctx->has_errors && cues->n_cue_point == num)
+            res = start;
+        free_stream(mem);
+        break;
+    }
+
+done:
+    talloc_free(data);
+    return res;
+}
+
+// If the cues are large and not loaded yet, only read the part around a seek
+// target. The index is only good for this one seek then. Returns false if
+// everything has to be read.
+static bool read_nearby_cues(demuxer_t *demuxer, int seek_id, int64_t target,
+                             double preroll)
+{
+    mkv_demuxer_t *mkv_d = demuxer->priv;
+
+    int64_t len;
+    struct header_elem *elem = find_deferred_cues(demuxer, &len);
+    if (!elem || !demuxer->stream->is_network || mkv_d->cues_requested ||
+        len < 512 * 1024 || mkv_d->duration <= 0)
+        return false;
+
+    double time = target / 1e9;
+    if (time >= mkv_d->duration)
+        return false;
+
+    // Positions in the cues and their times. Cues are sorted by time, and mostly
+    // spread evenly.
+    double pos0 = 0, time0 = 0, pos1 = len, time1 = mkv_d->duration;
+    // Several keyframes should be in the part.
+    int64_t size = MPCLAMP(len * (30 + preroll) / mkv_d->duration,
+                           128 * 1024, 512 * 1024);
+
+    for (int tries = 0; tries < 3 && size < len / 2; tries++) {
+        double guess = pos0 + (pos1 - pos0) * (time - time0) / MPMAX(time1 - time0, 1e-3);
+        int64_t pos = MPCLAMP(guess - size * 0.6, 0, len - size);
+
+        struct ebml_cues cues = {0};
+        struct ebml_parse_ctx parse_ctx = {demuxer->log, .no_error_messages = true};
+        MP_VERBOSE(demuxer, "Reading %"PRId64" of %"PRId64" bytes of the cues.\n",
+                   size, len);
+        int64_t first = read_cues_part(demuxer, elem->pos + pos, size,
+                                       &parse_ctx, &cues);
+        bool sorted = first >= 0;
+        for (int n = 0; sorted && n < cues.n_cue_point; n++) {
+            sorted = cues.cue_point[n].n_cue_time == 1 &&
+                     (!n || cues.cue_point[n].cue_time >= cues.cue_point[n - 1].cue_time);
+        }
+        if (!sorted) {
+            talloc_free(parse_ctx.talloc_ctx);
+            return false;
+        }
+
+        double scale = mkv_d->tc_scale / 1e9;
+        double first_time = cues.cue_point[0].cue_time * scale;
+        double last_time = cues.cue_point[cues.n_cue_point - 1].cue_time * scale;
+        add_cues(demuxer, &cues);
+        talloc_free(parse_ctx.talloc_ctx);
+
+        // The entries right before and right after the target must be there.
+        double before = -1;
+        bool after = pos + size >= len;
+        for (size_t n = 0; n < mkv_d->num_indexes; n++) {
+            if (seek_id >= 0 && mkv_d->indexes[n].tnum != seek_id)
+                continue;
+            double t = mkv_d->indexes[n].timecode * scale;
+            if (t <= time)
+                before = MPMAX(before, t);
+            after |= t > time;
+        }
+        if (before >= 0 && after && (pos == 0 || first_time <= before - preroll))
+            return true;
+
+        clear_index(demuxer);
+        if (first_time > time) {
+            pos1 = pos + first;
+            time1 = first_time;
+        } else if (last_time < time) {
+            pos0 = pos + size;
+            time0 = last_time;
+        } else {
+            size *= 2;
+        }
+    }
+
+    return false;
 }
 
 static void add_coverart(struct demuxer *demuxer)
@@ -3527,6 +3690,13 @@ static int create_index_until(struct demuxer *demuxer, int64_t timecode)
     if (mkv_d->index_complete)
         return 0;
 
+    if (mkv_d->index_has_gap) {
+        // The cues can't be used after all. Start again from the beginning.
+        clear_index(demuxer);
+        mkv_d->cluster_start = mkv_d->first_cluster;
+        mkv_d->index_has_gap = false;
+    }
+
     mkv_index_t *index = get_highest_index_entry(demuxer);
 
     if (!index || index->timecode * mkv_d->tc_scale < timecode) {
@@ -3654,6 +3824,23 @@ static void demux_mkv_seek(demuxer_t *demuxer, double seek_pts, int flags)
         }
     }
 
+    int seek_id = st_active[STREAM_VIDEO] ? v_tnum : a_tnum;
+    // Adjust the target a little bit to catch cases where the target position
+    // specifies a keyframe with high, but not perfect, precision.
+    seek_pts += flags & SEEK_FORWARD ? -0.005 : 0.005;
+    int64_t target_timecode = MPMAX(seek_pts, 0) * 1e9 + 0.5;
+
+    // Do this first, because the preroll depends on the cues.
+    bool nearby = false;
+    if (!(flags & SEEK_FACTOR)) {
+        double preroll = st_active[STREAM_SUB] ?
+            MPMAX(mkv_d->opts->subtitle_preroll_secs,
+                  mkv_d->opts->subtitle_preroll_secs_index) : 0;
+        nearby = read_nearby_cues(demuxer, seek_id, target_timecode, preroll);
+        if (!nearby)
+            read_deferred_cues(demuxer);
+    }
+
     mkv_d->subtitle_preroll = NUM_SUB_PREROLL_PACKETS;
     int preroll_opt = mkv_d->opts->subtitle_preroll;
     if (preroll_opt == 1 || (preroll_opt == 2 && mkv_d->index_has_durations))
@@ -3661,18 +3848,10 @@ static void demux_mkv_seek(demuxer_t *demuxer, double seek_pts, int flags)
     if (!st_active[STREAM_SUB])
         flags &= ~SEEK_HR;
 
-    // Adjust the target a little bit to catch cases where the target position
-    // specifies a keyframe with high, but not perfect, precision.
-    seek_pts += flags & SEEK_FORWARD ? -0.005 : 0.005;
-
     if (!(flags & SEEK_FACTOR)) {       /* time in secs */
         mkv_index_t *index = NULL;
 
-        seek_pts = MPMAX(seek_pts, 0);
-        int64_t target_timecode = seek_pts * 1e9 + 0.5;
-
-        if (create_index_until(demuxer, target_timecode) >= 0) {
-            int seek_id = st_active[STREAM_VIDEO] ? v_tnum : a_tnum;
+        if (nearby || create_index_until(demuxer, target_timecode) >= 0) {
             index = seek_with_cues(demuxer, seek_id, target_timecode, flags);
             if (!index)
                 index = seek_with_cues(demuxer, -1, target_timecode, flags);
@@ -3680,6 +3859,11 @@ static void demux_mkv_seek(demuxer_t *demuxer, double seek_pts, int flags)
 
         if (!index)
             stream_seek(demuxer->stream, old_pos);
+
+        if (nearby) {
+            clear_index(demuxer);
+            mkv_d->index_has_gap = true;
+        }
 
         if (flags & SEEK_FORWARD)
             mkv_d->skip_to_timecode = target_timecode;

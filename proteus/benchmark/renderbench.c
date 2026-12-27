@@ -4,6 +4,7 @@
 //   renderbench [options] file [mpv-option=value ...]
 //     --seconds N   stop after N seconds of measuring (default 6)
 //     --warmup N    seconds before the measuring starts (default 1)
+//     --wait N      seconds from the first picture to the first jump (default 0.3)
 //     --pause N     seconds between two jumps (default 0.7)
 //     --size WxH    size of the picture that is drawn into (default 1920x1080)
 //     --fast        play as fast as possible instead of in real time
@@ -75,7 +76,7 @@ static void *proc(void *ctx, const char *name) { return (void *)eglGetProcAddres
 
 int main(int argc, char **argv)
 {
-    double seconds = 6, warmup = 1, refresh = 0, pause_s = 0.7, t_last = 0, t_hold = 0;
+    double seconds = 6, warmup = 1, refresh = 0, pause_s = 0.7, wait_s = 0.3, t_last = 0, t_hold = 0;
     int w = 1920, h = 1080, seeks = 0, hashes = 0, advanced = 0, block = 1, fast = 0, a = 1;
     for (; a < argc && !strncmp(argv[a], "--", 2); a++) {
         const char *o = argv[a] + 2;
@@ -86,6 +87,7 @@ int main(int argc, char **argv)
         else if (!strcmp(o, "seconds")) seconds = atof(argv[++a]);
         else if (!strcmp(o, "warmup")) warmup = atof(argv[++a]);
         else if (!strcmp(o, "pause")) pause_s = atof(argv[++a]);
+        else if (!strcmp(o, "wait")) wait_s = atof(argv[++a]);
         else if (!strcmp(o, "refresh")) refresh = atof(argv[++a]);
         else if (!strcmp(o, "size")) sscanf(argv[++a], "%dx%d", &w, &h);
         else if (!strcmp(o, "seeks")) seeks = atoi(argv[++a]);
@@ -300,7 +302,7 @@ int main(int argc, char **argv)
         if (seeks) {
             if (!duration) mpv_get_property(mpv, "duration", MPV_FORMAT_DOUBLE, &duration);
             if (seek_n >= seeks) done = 1;
-            else if (!seeking && !held && t - t_load > t_first + 0.3 && t - t_last > pause_s) {
+            else if (!seeking && !held && t - t_load > t_first + wait_s && t - t_last > pause_s) {
                 // Hold the film first, or a picture from before the jump could be taken for the new one
                 mpv_set_property_async(mpv, 0, "pause", MPV_FORMAT_FLAG, &(int){1});
                 held = true, t_hold = t;
