@@ -2776,10 +2776,20 @@ static void pass_scale_main(struct gl_video *p)
     compute_src_transform(p, &transform);
 
     GLSLF("// main scaling\n");
-    finish_pass_tex(p, &p->indirect_tex, p->texture_w, p->texture_h);
-    struct image src = image_wrap(p->indirect_tex, PLANE_RGB, p->components);
-    gl_transform_trans(transform, &src.transform);
-    pass_sample(p, src, scaler, &scaler_conf, scale_factor, vp_w, vp_h);
+    // If every pixel of the video is exactly one pixel of the output, sampling
+    // an intermediate texture would return the same values again. Continue with
+    // the current pass instead. (Compute shaders need the texture anyway.)
+    if (scaler_conf.kernel.function == SCALER_BILINEAR &&
+        vp_w == p->texture_w && vp_h == p->texture_h &&
+        gl_transform_eq(transform, identity_trans) && !p->pass_compute.active)
+    {
+        skip_unused(p, p->components);
+    } else {
+        finish_pass_tex(p, &p->indirect_tex, p->texture_w, p->texture_h);
+        struct image src = image_wrap(p->indirect_tex, PLANE_RGB, p->components);
+        gl_transform_trans(transform, &src.transform);
+        pass_sample(p, src, scaler, &scaler_conf, scale_factor, vp_w, vp_h);
+    }
 
     // Changes the texture size to display size after main scaler.
     p->texture_w = vp_w;
