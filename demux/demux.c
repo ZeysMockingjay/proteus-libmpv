@@ -204,6 +204,7 @@ struct demux_internal {
     struct demux_cache *cache;
 
     bool warned_queue_overflow;
+    int64_t read_limit;         // if >0, don't read ahead more than this
     bool eof;                   // whether we're in EOF state
     double min_secs;
     double hyst_secs;           // stop reading till there's hyst_secs remaining
@@ -831,6 +832,7 @@ static void free_empty_cached_ranges(struct demux_internal *in)
     }
 }
 
+static void update_opts(struct demuxer *demuxer);
 static void ds_clear_reader_queue_state(struct demux_stream *ds)
 {
     ds->reader_head = NULL;
@@ -1270,6 +1272,23 @@ void demux_set_wakeup_cb(struct demuxer *demuxer, void (*cb)(void *ctx), void *c
     mp_mutex_lock(&in->lock);
     in->wakeup_cb = cb;
     in->wakeup_cb_ctx = ctx;
+    mp_mutex_unlock(&in->lock);
+}
+
+// Limit how much is read ahead, in addition to the options. 0 disables it, and
+// continues reading.
+void demux_set_read_limit(struct demuxer *demuxer, int64_t max_bytes)
+{
+    struct demux_internal *in = demuxer->in;
+    mp_assert(demuxer == in->d_user);
+
+    mp_mutex_lock(&in->lock);
+    if (in->read_limit != max_bytes) {
+        in->read_limit = max_bytes;
+        update_opts(demuxer);
+        in->reading = true;
+        mp_cond_signal(&in->wakeup);
+    }
     mp_mutex_unlock(&in->lock);
 }
 
@@ -2411,7 +2430,7 @@ static bool read_packet(struct demux_internal *in)
             in->hyst_active = in->hyst_secs > 0 || in->hyst_bytes > 0;
             return false;
         }
-        if (!in->warned_queue_overflow) {
+        if (!in->warned_queue_overflow && !in->read_limit) {
             in->warned_queue_overflow = true;
             MP_WARN(in, "Too many packets in the demuxer packet queues:\n");
             for (int n = 0; n < in->num_streams; n++) {
@@ -2676,6 +2695,8 @@ static void update_opts(struct demuxer *demuxer)
     in->hyst_secs = opts->hyst_secs;
     in->hyst_bytes = opts->hyst_bytes;
     in->max_bytes = opts->max_bytes;
+    if (in->read_limit > 0)
+        in->max_bytes = MPMIN(in->max_bytes, in->read_limit);
     in->max_bytes_bw = opts->max_bytes_bw;
 
     int seekable = opts->seekable_cache;

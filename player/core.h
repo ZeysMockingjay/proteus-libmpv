@@ -485,11 +485,20 @@ typedef struct MPContext {
     char *open_format;
     int open_url_flags;
     bool open_for_prefetch;
+    int64_t open_read_limit; // for prefetch command, otherwise 0
+    double open_start;       // start position for prefetch command, or MP_NOPTS_VALUE
+    bool open_rebase;        // whether open_start is relative to the first timestamp
     bool demuxer_changed;
     // --- All fields below are owned by open_thread, unless open_done was set
     //     to true.
     struct demuxer *open_res_demuxer;
     int open_res_error;
+    double open_res_pts;     // demuxer was moved here, or MP_NOPTS_VALUE
+    // --- Owned by MPContext
+    bool opening;            // the file that is being played is opened right now
+    // Until the first seek, the position of the demuxer if the file was opened in
+    // advance, and not at its start. Otherwise MP_NOPTS_VALUE.
+    double prefetched_pts;
 
     struct mp_als *als_state; // lazily initialized on first use
 } MPContext;
@@ -581,6 +590,8 @@ void autoload_external_files(struct MPContext *mpctx, struct mp_cancel *cancel);
 struct track *select_default_track(struct MPContext *mpctx, int order,
                                    enum stream_type type);
 void prefetch_next(struct MPContext *mpctx);
+bool prefetch_file(struct MPContext *mpctx, const char *url, int64_t max_bytes,
+                   double start);
 void update_lavfi_complex(struct MPContext *mpctx);
 void update_vo_chain_el_pair(struct MPContext *mpctx);
 

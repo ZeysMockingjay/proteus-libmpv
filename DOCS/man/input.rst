@@ -406,6 +406,33 @@ Playback Control
 
     This does not work with audio-only playback.
 
+``prefetch <url> [<max-bytes> [<start>]]``
+    Open a file ahead of time, without playing it. If the same URL is played
+    later (for example with ``loadfile``), it is used from there, even if it is
+    still being opened. Otherwise, this has no visible effect: it doesn't send
+    events or change properties, and errors are only logged.
+
+    The first argument is the URL or path. An empty string drops the file which
+    was opened before. Only one file is kept, so using this command again
+    replaces it, except if the arguments are the same. Playing anything else
+    also drops it, but ``stop`` does not.
+
+    The second argument is how much of the file is read ahead at most, before it
+    is played (default: 4 MiB). Suffixes such as ``MiB`` are allowed. The network
+    layer can buffer some more, and the index of the file is not included.
+
+    The third argument is the position from which the file is going to be played,
+    if it's not the start. It doesn't change where playback starts, so ``start``
+    still has to be passed to ``loadfile``. If both are the same and precise seeks
+    are disabled (``--hr-seek=no``), the file is ready to be shown.
+
+    Options which are set for the file only, like with the ``options`` argument of
+    ``loadfile``, do not affect how the file is opened if it was prefetched. If
+    the stream depends on them (e.g. ``--user-agent``), set them globally before
+    using this command.
+
+    The command fails if another file is being opened at the moment.
+
 ``stop [<flags>]``
     Stop playback and clear playlist. With default settings, this is
     essentially like ``quit``. Useful for the client API: playback can be

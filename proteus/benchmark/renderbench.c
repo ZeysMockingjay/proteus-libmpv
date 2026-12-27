@@ -5,6 +5,7 @@
 //     --seconds N   stop after N seconds of measuring (default 6)
 //     --warmup N    seconds before the measuring starts (default 1)
 //     --wait N      seconds from the first picture to the first jump (default 0.3)
+//     --prefetch N  open the file N seconds earlier, with the prefetch command
 //     --pause N     seconds between two jumps (default 0.7)
 //     --size WxH    size of the picture that is drawn into (default 1920x1080)
 //     --fast        play as fast as possible instead of in real time
@@ -76,7 +77,7 @@ static void *proc(void *ctx, const char *name) { return (void *)eglGetProcAddres
 
 int main(int argc, char **argv)
 {
-    double seconds = 6, warmup = 1, refresh = 0, pause_s = 0.7, wait_s = 0.3, t_last = 0, t_hold = 0;
+    double seconds = 6, warmup = 1, refresh = 0, pause_s = 0.7, wait_s = 0.3, ahead = -1, t_last = 0, t_hold = 0;
     int w = 1920, h = 1080, seeks = 0, hashes = 0, advanced = 0, block = 1, fast = 0, a = 1;
     for (; a < argc && !strncmp(argv[a], "--", 2); a++) {
         const char *o = argv[a] + 2;
@@ -87,6 +88,7 @@ int main(int argc, char **argv)
         else if (!strcmp(o, "seconds")) seconds = atof(argv[++a]);
         else if (!strcmp(o, "warmup")) warmup = atof(argv[++a]);
         else if (!strcmp(o, "pause")) pause_s = atof(argv[++a]);
+        else if (!strcmp(o, "prefetch")) ahead = atof(argv[++a]);
         else if (!strcmp(o, "wait")) wait_s = atof(argv[++a]);
         else if (!strcmp(o, "refresh")) refresh = atof(argv[++a]);
         else if (!strcmp(o, "size")) sscanf(argv[++a], "%dx%d", &w, &h);
@@ -174,6 +176,12 @@ int main(int argc, char **argv)
     mpv_render_context_set_update_callback(rc, on_redraw, NULL);
     double t_context = now() - t1;
 
+    if (ahead >= 0) {
+        const char *start = NULL;
+        for (int n = 1; n < argc; n++) if (!strcmp(argv[n], "start")) start = argv[n] + 6;  // "=" was replaced above
+        if (mpv_command(mpv, (const char *[]){"prefetch", file, "4MiB", start, NULL}) < 0) die("prefetch failed");
+        usleep(ahead * 1e6);
+    }
     double t_load = now(), t_first = 0, t_start = 0, c_start = 0, r_start = 0, t_seek = 0, last = 0;
     const char *cmd[] = {"loadfile", file, NULL};
     mpv_command_async(mpv, 0, cmd);

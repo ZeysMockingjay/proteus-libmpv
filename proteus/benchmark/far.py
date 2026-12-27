@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A film server that is far away: far.py <port> <folder>
+"""A film server that is far away: far.py <port> <folder> [answer ms] [connection ms] [Mbit/s for all together]
 
 Every answer takes 75 ms, a new connection 70 ms more, and each one gets at most 100 Mbit/s.
 """
@@ -10,6 +10,10 @@ import sys
 
 ANSWER, CONNECT, SPEED, STEP = 0.075, 0.070, 100e6 / 8, 0.005
 FOLDER = pathlib.Path(sys.argv[2])
+if len(sys.argv) > 3:
+    ANSWER, CONNECT, SPEED = float(sys.argv[3]) / 1e3, float(sys.argv[4]) / 1e3, float(sys.argv[5]) * 1e6 / 8
+SHARED = len(sys.argv) > 3
+busy = {}
 
 
 async def serve(reader, writer):
@@ -34,7 +38,11 @@ async def serve(reader, writer):
                 data.seek(start)
                 left, due = end - start + 1, clock()
                 while left > 0:
-                    part = data.read(min(left, int(SPEED * STEP)))
+                    # The connections that are busy right now share the line
+                    now = clock()
+                    busy[writer] = now
+                    others = sum(1 for t in busy.values() if t > now - 0.02) if SHARED else 1
+                    part = data.read(min(left, max(1, int(SPEED * STEP / others))))
                     writer.write(part)
                     await writer.drain()
                     left -= len(part)
@@ -43,6 +51,7 @@ async def serve(reader, writer):
     except (asyncio.IncompleteReadError, ConnectionError):
         pass
     finally:
+        busy.pop(writer, None)
         writer.close()
 
 

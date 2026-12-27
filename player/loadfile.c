@@ -1304,6 +1304,13 @@ static MP_THREAD_VOID open_demux_thread(void *ctx)
             }
 
             demux_set_wakeup_cb(demux, wakeup_demux, mpctx);
+            if (mpctx->open_read_limit)
+                demux_set_read_limit(demux, mpctx->open_read_limit);
+            if (mpctx->open_start != MP_NOPTS_VALUE && demux->seekable) {
+                double offset = mpctx->open_rebase ? demux->start_time : 0;
+                demux_seek(demux, mpctx->open_start + offset, 0);
+                mpctx->open_res_pts = mpctx->open_start;
+            }
             demux_start_thread(demux);
             demux_start_prefetch(demux);
         }
@@ -1338,13 +1345,14 @@ static void cancel_open(struct MPContext *mpctx)
     TA_FREEP(&mpctx->open_cancel);
     TA_FREEP(&mpctx->open_url);
     TA_FREEP(&mpctx->open_format);
+    mpctx->open_res_pts = MP_NOPTS_VALUE;
 
     atomic_store(&mpctx->open_done, false);
 }
 
 // Setup all the field to open this url, and make sure a thread is running.
-static void start_open(struct MPContext *mpctx, char *url, int url_flags,
-                       bool for_prefetch)
+static void start_open(struct MPContext *mpctx, const char *url, int url_flags,
+                       bool for_prefetch, int64_t read_limit, double start)
 {
     cancel_open(mpctx);
 
@@ -1358,6 +1366,9 @@ static void start_open(struct MPContext *mpctx, char *url, int url_flags,
     mpctx->open_format = talloc_strdup(NULL, mpctx->opts->demuxer_name);
     mpctx->open_url_flags = url_flags;
     mpctx->open_for_prefetch = for_prefetch && mpctx->opts->demuxer_thread;
+    mpctx->open_read_limit = read_limit;
+    mpctx->open_start = start;
+    mpctx->open_rebase = mpctx->opts->rebase_start_time;
     mpctx->demuxer_changed = false;
 
     if (mp_thread_create(&mpctx->open_thread, open_demux_thread, mpctx)) {
@@ -1371,6 +1382,8 @@ static void start_open(struct MPContext *mpctx, char *url, int url_flags,
 static void open_demux_reentrant(struct MPContext *mpctx)
 {
     char *url = mpctx->stream_open_filename;
+
+    mpctx->prefetched_pts = MP_NOPTS_VALUE;
 
     if (mpctx->open_active) {
         bool done = atomic_load(&mpctx->open_done);
@@ -1400,7 +1413,7 @@ static void open_demux_reentrant(struct MPContext *mpctx)
     }
 
     if (!mpctx->open_active)
-        start_open(mpctx, url, mpctx->playing->stream_flags, false);
+        start_open(mpctx, url, mpctx->playing->stream_flags, false, 0, MP_NOPTS_VALUE);
 
     // If thread failed to start, cancel the playback
     if (!mpctx->open_active)
@@ -1408,6 +1421,7 @@ static void open_demux_reentrant(struct MPContext *mpctx)
 
     // User abort should cancel the opener now.
     mp_cancel_set_parent(mpctx->open_cancel, mpctx->playback_abort);
+    mpctx->opening = true;
 
     while (!atomic_load(&mpctx->open_done)) {
         mp_idle(mpctx);
@@ -1416,9 +1430,12 @@ static void open_demux_reentrant(struct MPContext *mpctx)
             mp_abort_playback_async(mpctx);
     }
 
+    mpctx->opening = false;
     if (mpctx->open_res_demuxer) {
         mpctx->demuxer = mpctx->open_res_demuxer;
         mpctx->open_res_demuxer = NULL;
+        mpctx->prefetched_pts = mpctx->open_res_pts;
+        demux_set_read_limit(mpctx->demuxer, 0);
         mp_cancel_set_parent(mpctx->demuxer->cancel, mpctx->playback_abort);
     } else {
         mpctx->error_playing = mpctx->open_res_error;
@@ -1436,8 +1453,31 @@ void prefetch_next(struct MPContext *mpctx)
     struct playlist_entry *new_entry = mp_next_file(mpctx, +1, false, false);
     if (new_entry && new_entry->filename) {
         MP_VERBOSE(mpctx, "Prefetching: %s\n", new_entry->filename);
-        start_open(mpctx, new_entry->filename, new_entry->stream_flags, true);
+        start_open(mpctx, new_entry->filename, new_entry->stream_flags, true,
+                   0, MP_NOPTS_VALUE);
     }
+}
+
+// Open a file ahead of time, for a later loadfile. An empty or missing URL only
+// drops what was opened before. Returns false if it's not possible right now.
+bool prefetch_file(struct MPContext *mpctx, const char *url, int64_t max_bytes,
+                   double start)
+{
+    // The opener is busy with the file that is about to be played.
+    if (mpctx->opening)
+        return false;
+
+    if (mpctx->open_active && url && url[0] && !mpctx->demuxer_changed &&
+        strcmp(mpctx->open_url, url) == 0 && mpctx->open_start == start &&
+        !(atomic_load(&mpctx->open_done) && !mpctx->open_res_demuxer))
+        return true;
+
+    cancel_open(mpctx);
+    if (url && url[0]) {
+        MP_VERBOSE(mpctx, "Prefetching: %s\n", url);
+        start_open(mpctx, url, STREAM_ORIGIN_DIRECT, true, max_bytes, start);
+    }
+    return true;
 }
 
 static void clear_playlist_paths(struct MPContext *mpctx)
@@ -2012,7 +2052,8 @@ static void play_current_file(struct MPContext *mpctx)
 
     // The first seek follows soon. Until then, don't load data from the start of
     // the file. On slow connections, the seek would have to wait for it.
-    bool block_reading = opts->play_start.type != REL_TIME_NONE &&
+    bool block_reading = (opts->play_start.type != REL_TIME_NONE ||
+                          mpctx->prefetched_pts != MP_NOPTS_VALUE) &&
                          mpctx->demuxer->is_network && mpctx->demuxer->seekable &&
                          !mpctx->demuxer->fully_read && !opts->demuxer_cache_wait;
     if (block_reading)
@@ -2109,6 +2150,10 @@ static void play_current_file(struct MPContext *mpctx)
     // Backward playback -> start from end by default.
     if (play_start_pts == MP_NOPTS_VALUE && opts->play_dir < 0)
         play_start_pts = get_start_time(mpctx, -1);
+
+    // Prefetched at another position than it is played from.
+    if (play_start_pts == MP_NOPTS_VALUE && mpctx->prefetched_pts != MP_NOPTS_VALUE)
+        play_start_pts = get_start_time(mpctx, 1);
 
     if (play_start_pts != MP_NOPTS_VALUE) {
         queue_seek(mpctx, MPSEEK_ABSOLUTE, play_start_pts, MPSEEK_DEFAULT, 0);

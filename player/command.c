@@ -6703,6 +6703,16 @@ static void cmd_playlist_unshuffle(void *p)
     mp_notify(mpctx, MP_EVENT_CHANGE_PLAYLIST, NULL);
 }
 
+static void cmd_prefetch(void *p)
+{
+    struct mp_cmd_ctx *cmd = p;
+    struct MPContext *mpctx = cmd->mpctx;
+
+    char *path = mp_get_user_path(NULL, mpctx->global, cmd->args[0].v.s);
+    cmd->success = prefetch_file(mpctx, path, cmd->args[1].v.i64, cmd->args[2].v.d);
+    talloc_free(path);
+}
+
 static void cmd_stop(void *p)
 {
     struct mp_cmd_ctx *cmd = p;
@@ -7896,6 +7906,14 @@ const struct mp_cmd_def mp_cmds[] = {
                 {"rgba", 2},
                 {"rgba64", 3}),
                 OPTDEF_INT(0)},
+        },
+    },
+    { "prefetch", cmd_prefetch,
+        {
+            {"url", OPT_STRING(v.s)},
+            {"max-bytes", OPT_BYTE_SIZE(v.i64), M_RANGE(1, M_MAX_MEM_BYTES),
+                OPTDEF_INT64(4 * 1024 * 1024)},
+            {"start", OPT_TIME(v.d), OPTDEF_DOUBLE(MP_NOPTS_VALUE)},
         },
     },
     { "loadfile", cmd_loadfile,

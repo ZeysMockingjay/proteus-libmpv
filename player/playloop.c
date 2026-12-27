@@ -376,9 +376,16 @@ static void mp_seek(MPContext *mpctx, struct seek_params seek)
     if (!mpctx->demuxer->seekable)
         demux_flags |= SEEK_CACHED;
 
+    // The prefetch command can have done the first seek already. (Not for precise
+    // seeks, because they need more subtitle packets.)
+    bool prefetched = mpctx->prefetched_pts != MP_NOPTS_VALUE &&
+                      fabs(mpctx->prefetched_pts - demux_pts) < 0.001 &&
+                      !demux_flags;
+    mpctx->prefetched_pts = MP_NOPTS_VALUE;
+
     demux_flags |= SEEK_BLOCK;
 
-    if (!demux_seek(mpctx->demuxer, demux_pts, demux_flags)) {
+    if (!prefetched && !demux_seek(mpctx->demuxer, demux_pts, demux_flags)) {
         if (!mpctx->demuxer->seekable) {
             MP_ERR(mpctx, "Cannot seek in this stream.\n");
             MP_ERR(mpctx, "You can force it with '--force-seekable=yes'.\n");

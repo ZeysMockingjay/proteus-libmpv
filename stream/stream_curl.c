@@ -251,6 +251,7 @@ enum cmd_kind {
     CMD_SEEK,
     CMD_UNPAUSE,
     CMD_WARM_UP,
+    CMD_LEAVE,
     CMD_FETCH,
     CMD_EXIT,
 };
@@ -283,20 +284,19 @@ static void run_cmd(void *arg)
     case CMD_WARM_UP:
         side_start(c->p, true);
         break;
-    case CMD_FETCH:
+    case CMD_LEAVE:
+        // Don't share the bandwidth with data that is probably not needed.
+        if (!c->p->active || c->p->side.refused)
+            break;
+        curl_multi_remove_handle(ctx->multi, c->p->curl);
+        c->p->active = false;
         mp_mutex_lock(&c->p->mtx);
-        bool leave = c->p->side.next.urgent && !c->p->side.refused && c->p->active;
-        if (leave) {
-            // Don't share the bandwidth with data that is probably not needed.
-            c->p->paused = false;
-            c->p->left = true;
-            mp_cond_broadcast(&c->p->cond);
-        }
+        c->p->paused = false;
+        c->p->left = true;
+        mp_cond_broadcast(&c->p->cond);
         mp_mutex_unlock(&c->p->mtx);
-        if (leave) {
-            curl_multi_remove_handle(ctx->multi, c->p->curl);
-            c->p->active = false;
-        }
+        break;
+    case CMD_FETCH:
         side_fetch(c->p);
         break;
     case CMD_REMOVE:
@@ -1497,14 +1497,18 @@ static int curl_control(struct stream *s, int cmd, void *arg)
         struct stream_fetch_range *range = arg;
         int64_t last = range->pos + range->len - 1;
         mp_mutex_lock(&p->mtx);
-        bool has = (side_has(p, range->pos) && side_has(p, last)) ||
-                   (range->pos >= p->read_pos && last < p->read_pos + (int64_t)p->count);
+        bool in_side = side_has(p, range->pos) && side_has(p, last);
+        bool has = in_side || (range->pos >= p->read_pos &&
+                               last < p->read_pos + (int64_t)p->count);
         bool ok = p->side.curl && !p->side.failed && !p->side.reading && p->seekable &&
                   range->pos >= 0 && range->len > 0 && range->len <= SIDE_MAX_SIZE &&
                   last < p->content_size;
         if (ok && !has)
             p->side.next = *range;
+        bool leave = range->urgent && !p->left && (in_side ? !p->side.done : ok && !has);
         mp_mutex_unlock(&p->mtx);
+        if (leave)
+            cmd_async(p, CMD_LEAVE);
         if (ok && !has)
             cmd_async(p, CMD_FETCH);
         return ok || has ? STREAM_OK : STREAM_ERROR;

@@ -1578,16 +1578,21 @@ static struct header_elem *find_deferred_cues(demuxer_t *demuxer, int64_t *len)
     return cues;
 }
 
+static bool request_cues(demuxer_t *demuxer, bool urgent)
+{
+    int64_t len;
+    struct header_elem *cues = find_deferred_cues(demuxer, &len);
+    if (!cues || !demuxer->stream->is_network)
+        return false;
+    struct stream_fetch_range range = {cues->pos, len, .urgent = urgent};
+    return stream_control(demuxer->stream, STREAM_CTRL_FETCH_RANGE, &range) == STREAM_OK;
+}
+
 // Load the cues in the background, so that the first seek doesn't have to.
 static void demux_mkv_buffered(struct demuxer *demuxer)
 {
     mkv_demuxer_t *mkv_d = demuxer->priv;
-    int64_t len;
-    struct header_elem *cues = find_deferred_cues(demuxer, &len);
-    if (!cues || !demuxer->stream->is_network)
-        return;
-    struct stream_fetch_range range = {cues->pos, len};
-    if (stream_control(demuxer->stream, STREAM_CTRL_FETCH_RANGE, &range) == STREAM_OK) {
+    if (request_cues(demuxer, false)) {
         MP_VERBOSE(demuxer, "Loading the cues in the background.\n");
         mkv_d->cues_requested = true;
     }
@@ -3972,8 +3977,11 @@ static void demux_mkv_seek(demuxer_t *demuxer, double seek_pts, int flags)
             MPMAX(mkv_d->opts->subtitle_preroll_secs,
                   mkv_d->opts->subtitle_preroll_secs_index) : 0;
         nearby = read_nearby_cues(demuxer, seek_id, target_timecode, preroll);
-        if (!nearby)
+        if (!nearby) {
+            if (mkv_d->cues_requested)
+                request_cues(demuxer, true);
             read_deferred_cues(demuxer);
+        }
     }
 
     mkv_d->subtitle_preroll = NUM_SUB_PREROLL_PACKETS;
