@@ -65,3 +65,22 @@ proteus/benchmark/run.sh $PWD/old $PWD/new /tmp/films
 ```
 
 `clips.sh` makes the test films, so there is nothing to download. `run.sh` overwrites [`results.jsonl`](results.jsonl), and [`graph.py`](graph.py) prints the table and draws the graph. [`race.py`](race.py) draws the animation of the main page from the same results.
+
+## Slow server, film with many subtitles
+
+A film with 43 subtitle tracks has an index of 1.3 MB at its end. Here it comes from a server which needs 100 ms for an answer, 200 ms more for a new connection, and sends 1 MB/s over all connections together (`far.py <port> <folder> 100 200 8`). Medians in ms, from [`slow-server.jsonl`](slow-server.jsonl), which also has every single value. "Round 1" is commit d35f9f2dbd.
+
+| | Runs | mpv 0.42 | Round 1 | Now |
+|---|---|---|---|---|
+| First picture | 5 | 2774 | 2384 | **706** |
+| First picture, start at 100 seconds | 5 | 3397 | 2806 | **1272** |
+| First picture, opened 3 seconds earlier with `prefetch` | 4 | – | – | **46** |
+| The same with start at 100 seconds, 8 seconds earlier | 4 | – | – | **49** |
+| First jump, right after the start | 3 | – | **256** | 593 |
+| First jump, 13 seconds after the start | 2 | 572 | **219** | 265 |
+
+The index isn't loaded before the first picture any more. That's why the first jump takes longer than before if it comes right after the start. Both together are still quicker (1299 instead of 2640 ms).
+
+- `manysubs.py` gives a film the layout of mkvmerge, with the index and the tags at the end.
+- `seekcheck.py` compares where jumps end up, from a file and from the network. `bad.py` is a server that behaves badly in different ways.
+- `prefetchcheck.py` tests the `prefetch` command.

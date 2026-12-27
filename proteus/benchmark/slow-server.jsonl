@@ -1,0 +1,13 @@
+{"test": "first jump after 13 s", "version": "mpv", "median_ms": 572.3, "ms": [572.3, 572.3]}
+{"test": "first jump after 13 s", "version": "proteus", "median_ms": 264.7, "ms": [266.1, 263.3]}
+{"test": "first jump after 13 s", "version": "proteus-1", "median_ms": 218.9, "ms": [219.7, 218.2]}
+{"test": "first jump right after the start", "version": "proteus", "median_ms": 593.2, "ms": [593.2, 596.4, 590.7]}
+{"test": "first jump right after the start", "version": "proteus-1", "median_ms": 256.2, "ms": [219.5, 256.2, 259.7]}
+{"test": "start", "version": "mpv", "median_ms": 2773.5, "ms": [2791.1, 2770.7, 2777.0, 2773.5, 2771.9]}
+{"test": "start", "version": "proteus", "median_ms": 706.4, "ms": [709.3, 706.4, 706.5, 706.0, 705.3]}
+{"test": "start", "version": "proteus-1", "median_ms": 2383.9, "ms": [2393.2, 2381.5, 2382.1, 2383.9, 2391.6]}
+{"test": "start at 100 s", "version": "mpv", "median_ms": 3397.4, "ms": [3397.4, 3396.8, 3397.4, 3398.0, 3435.0]}
+{"test": "start at 100 s", "version": "proteus", "median_ms": 1272.0, "ms": [1265.2, 1272.0, 1277.9, 1266.7, 1275.3]}
+{"test": "start at 100 s", "version": "proteus-1", "median_ms": 2805.6, "ms": [2809.6, 2822.3, 2796.0, 2805.6, 2793.7]}
+{"test": "start at 100 s, prefetched 8 s ahead", "version": "proteus", "median_ms": 49.1, "ms": [44.6, 43.4, 57.1, 53.6]}
+{"test": "start, prefetched 3 s ahead", "version": "proteus", "median_ms": 46.3, "ms": [58.6, 47.9, 43.4, 44.7]}
