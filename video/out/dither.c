@@ -30,9 +30,11 @@
 
 #include <libavutil/lfg.h>
 
+#include "common/common.h"
 #include "misc/mp_assert.h"
 #include "mpv_talloc.h"
 #include "dither.h"
+#include "dither_table.h"
 
 #define MAX_SIZEB 8
 #define MAX_SIZE (1 << MAX_SIZEB)
@@ -150,7 +152,7 @@ static void makeuniform(struct ctx *k)
 }
 
 // out_matrix is a reactangular tsize * tsize array, where tsize = (1 << size).
-void mp_make_fruit_dither_matrix(float *out_matrix, int size)
+void mp_compute_fruit_dither_matrix(float *out_matrix, int size)
 {
     struct ctx *k = talloc_zero(NULL, struct ctx);
     makegauss(k, size);
@@ -161,6 +163,20 @@ void mp_make_fruit_dither_matrix(float *out_matrix, int size)
             out_matrix[x + y * k->size] = k->unimat[XY(k, x, y)] / invscale;
     }
     talloc_free(k);
+}
+
+// The matrix is always the same for the same size, and computing it takes long
+// (about 80 ms on a laptop), while the render thread is blocked. So the one for
+// the default size comes from a table.
+void mp_make_fruit_dither_matrix(float *out_matrix, int size)
+{
+    if (size != FRUIT_MATRIX_SIZEB) {
+        mp_compute_fruit_dither_matrix(out_matrix, size);
+        return;
+    }
+
+    for (int n = 0; n < MP_ARRAY_SIZE(fruit_matrix); n++)
+        out_matrix[n] = fruit_matrix[n] / (float)MP_ARRAY_SIZE(fruit_matrix);
 }
 
 void mp_make_ordered_dither_matrix(unsigned char *m, int size)

@@ -106,6 +106,12 @@ gl_video = executable('gl-video', 'gl_video.c', objects: gl_video_objects,
                       link_with: [img_utils, test_utils])
 test('gl-video', gl_video)
 
+dither = executable('dither', 'dither.c', include_directories: incdir,
+                    dependencies: [libavutil, libm],
+                    objects: libmpv.extract_objects('video/out/dither.c'),
+                    link_with: test_utils)
+test('dither', dither)
+
 json = executable('json', 'json.c', include_directories: [incdir, incdir_public], link_with: test_utils)
 test('json', json)
 
