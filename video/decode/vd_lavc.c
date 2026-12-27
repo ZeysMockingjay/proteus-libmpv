@@ -92,6 +92,7 @@ struct vd_lavc_params {
     bool check_hw_profile;
     char **avopts;
     int dr;
+    bool early_keyframe;
 };
 
 static const struct m_opt_choice_alternatives discard_names[] = {
@@ -116,6 +117,7 @@ const struct m_sub_options vd_lavc_conf = {
         {"vd-lavc-skipframe", OPT_DISCARD(skip_frame)},
         {"vd-lavc-framedrop", OPT_DISCARD(framedrop)},
         {"vd-lavc-threads", OPT_INT(threads), M_RANGE(0, DBL_MAX)},
+        {"vd-lavc-early-keyframe", OPT_BOOL(early_keyframe)},
         {"vd-lavc-bitexact", OPT_BOOL(bitexact)},
         {"vd-lavc-assume-old-x264", OPT_BOOL(old_x264)},
         {"vd-lavc-check-hw-profile", OPT_BOOL(check_hw_profile)},
@@ -135,6 +137,7 @@ const struct m_sub_options vd_lavc_conf = {
         .skip_frame = AVDISCARD_DEFAULT,
         .framedrop = AVDISCARD_NONREF,
         .dr = -1,
+        .early_keyframe = true,
         .apply_cropping = true,
     },
 };
@@ -235,6 +238,10 @@ typedef struct lavc_ctx {
     int num_delay_queue;
     int max_delay_queue;
     int num_returned; // frames since the last flush, up to max_delay_queue + 1
+
+    bool early_keyframe;    // VDCTRL_SET_EARLY_KEYFRAME
+    bool early_pending;     // no keyframe since the last flush
+    double early_pts;       // keyframe that was put out early, but not regularly yet
 
     // From VO
     struct vo *vo;
@@ -726,13 +733,6 @@ static void reinit(struct mp_filter *vd)
     ctx->wait_for_keyframe = ctx->use_hwdec ? HWDEC_WAIT_KEYFRAME_COUNT : 0;
 }
 
-static void init_avctx(struct mp_filter *vd)
-{
-    vd_ffmpeg_ctx *ctx = vd->priv;
-    struct vd_lavc_params *lavc_param = ctx->opts;
-    struct mp_codec_params *c = ctx->codec;
-
-    m_config_cache_update(ctx->opts_cache);
 // Let the VO get ready while the decoder still works on the first picture. This
 // guesses what the decoder will put out. A wrong guess doesn't hurt, the first
 // picture just isn't shown any sooner then.
@@ -791,6 +791,13 @@ static void prepare_vo(struct mp_filter *vd)
     vo_control_async(ctx->vo, VOCTRL_PREPARE, &params);
 }
 
+static void init_avctx(struct mp_filter *vd)
+{
+    vd_ffmpeg_ctx *ctx = vd->priv;
+    struct vd_lavc_params *lavc_param = ctx->opts;
+    struct mp_codec_params *c = ctx->codec;
+
+    m_config_cache_update(ctx->opts_cache);
 
     mp_assert(!ctx->avctx);
 
@@ -868,6 +875,15 @@ static void prepare_vo(struct mp_filter *vd)
         ctx->hw_probing = true;
 
         threads = ctx->hwdec_opts->hwdec_threads;
+        if (threads < 0) {
+            // libavcodec lets only one thread at a time talk to VA-API. More of
+            // them don't decode anything faster, but each one holds back a
+            // picture after every start and seek.
+            bstr name = bstr0(ctx->hwdec.name);
+            bool vaapi = bstr_endswith0(name, "vaapi") ||
+                         bstr_endswith0(name, "vaapi-copy");
+            threads = vaapi ? 1 : 4;
+        }
 #if LIBAVCODEC_VERSION_INT < AV_VERSION_INT(62, 11, 100)
         // Vulkan threading was not safe before 62.11.100
         bstr hwdec_name = bstr0(ctx->hwdec.name);
@@ -933,19 +949,12 @@ static void prepare_vo(struct mp_filter *vd)
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
     if (avctx->width > 8192 || avctx->height > 8192) {
         MP_ERR(vd, "Frame size too big %" PRIu32 "x%" PRIu32 ".\n", avctx->width, avctx->height);
-        if (threads < 0) {
-            // libavcodec lets only one thread at a time talk to VA-API. More of
-            // them don't decode anything faster, but each one holds back a
-            // picture after every start and seek.
-            bstr name = bstr0(ctx->hwdec.name);
-            bool vaapi = bstr_endswith0(name, "vaapi") ||
-                         bstr_endswith0(name, "vaapi-copy");
-            threads = vaapi ? 1 : 4;
-        }
         goto error;
     }
     avctx->max_pixels = 2048 * 2048;
 #endif
+
+    prepare_vo(vd);
 
     /* open it */
     if (avcodec_open2(avctx, lavc_codec, NULL) < 0)
@@ -954,8 +963,6 @@ static void prepare_vo(struct mp_filter *vd)
     // Sometimes, the first packet contains information required for correct
     // decoding of the rest of the stream. The only currently known case is the
     // x264 build number (encoded in a SEI element), needed to enable a
-    prepare_vo(vd);
-
     // workaround for broken 4:4:4 streams produced by older x264 versions.
     // Hardware neither decodes those nor cares about x264, so spare it the work.
     if (lavc_codec->id == AV_CODEC_ID_H264 && c->first_packet && !ctx->use_hwdec) {
@@ -981,6 +988,8 @@ static void reset_avctx(struct mp_filter *vd)
         avcodec_flush_buffers(ctx->avctx);
     ctx->flushing = false;
     ctx->hwdec_request_reinit = false;
+    ctx->early_pending = true;
+    ctx->early_pts = MP_NOPTS_VALUE;
     // Wait for the first keyframe after reset to ensure the decoder state is
     // valid. Seeking should already jump to a keyframe, so this is safe.
     ctx->wait_for_keyframe = ctx->use_hwdec ? HWDEC_WAIT_KEYFRAME_COUNT : 0;
@@ -1293,6 +1302,92 @@ static void handle_err(struct mp_filter *vd)
     }
 }
 
+// Take over the frame in ctx->pic.
+static struct mp_image *take_frame(struct mp_filter *vd, int *err)
+{
+    vd_ffmpeg_ctx *ctx = vd->priv;
+    AVCodecContext *avctx = ctx->avctx;
+
+    mp_codec_info_from_av(avctx, ctx->codec);
+
+    // If something was decoded successfully, it must return a frame with valid
+    // data.
+    mp_assert(ctx->pic->buf[0]);
+
+    struct mp_image *mpi = mp_image_from_av_frame(ctx->pic);
+    if (!mpi) {
+        av_frame_unref(ctx->pic);
+        *err = 0;
+        return NULL;
+    }
+
+    if (mpi->imgfmt == IMGFMT_CUDA && !mpi->planes[0]) {
+        MP_ERR(vd, "CUDA frame without data. This is a FFmpeg bug.\n");
+        talloc_free(mpi);
+        handle_err(vd);
+        *err = AVERROR_BUG;
+        return NULL;
+    }
+
+    ctx->hwdec_fail_count = 0;
+
+    mpi->pts = mp_pts_from_av(ctx->pic->pts, &ctx->codec_timebase);
+    mpi->dts = mp_pts_from_av(ctx->pic->pkt_dts, &ctx->codec_timebase);
+    mpi->pkt_duration = mp_pts_from_av(ctx->pic->duration, &ctx->codec_timebase);
+
+    av_frame_unref(ctx->pic);
+    return mpi;
+}
+
+// Frame threads and reordering let a decoder put out the first frame only after
+// it has got several more packets. For the first keyframe there is a way around
+// it: tell the decoder that nothing follows, and start over with the same packet
+// afterwards.
+static void decode_early_keyframe(struct mp_filter *vd)
+{
+    vd_ffmpeg_ctx *ctx = vd->priv;
+    AVCodecContext *avctx = ctx->avctx;
+
+    if (avcodec_send_packet(avctx, ctx->avpkt) >= 0 &&
+        avcodec_send_packet(avctx, NULL) >= 0 &&
+        avcodec_receive_frame(avctx, ctx->pic) >= 0)
+    {
+        int err = 0;
+        struct mp_image *mpi = take_frame(vd, &err);
+        if (mpi) {
+            MP_DBG(vd, "Got the first keyframe early.\n");
+            ctx->early_pts = mpi->pts;
+            MP_TARRAY_APPEND(ctx, ctx->delay_queue, ctx->num_delay_queue, mpi);
+        }
+    }
+    av_frame_unref(ctx->pic);
+    avcodec_flush_buffers(avctx);
+}
+
+static bool want_early_keyframe(struct mp_filter *vd, struct demux_packet *pkt)
+{
+    vd_ffmpeg_ctx *ctx = vd->priv;
+    AVCodecContext *avctx = ctx->avctx;
+
+    if (!ctx->early_pending || !pkt || !pkt->keyframe)
+        return false;
+    ctx->early_pending = false;
+
+    // While probing, a failure must lead to the fallback. Frames that are copied
+    // back are delayed anyway.
+    if (!ctx->early_keyframe || !ctx->opts->early_keyframe || ctx->hw_probing ||
+        (ctx->use_hwdec && ctx->hwdec.copying) || ctx->intra_only ||
+        pkt->pts == MP_NOPTS_VALUE)
+        return false;
+
+    // Leave decoders alone that are more than a part of libavcodec.
+    if (avctx->codec->capabilities & (AV_CODEC_CAP_HARDWARE | AV_CODEC_CAP_HYBRID))
+        return false;
+
+    return avctx->has_b_frames > 0 ||
+           (avctx->active_thread_type == FF_THREAD_FRAME && avctx->thread_count > 1);
+}
+
 static int send_packet(struct mp_filter *vd, struct demux_packet *pkt)
 {
     vd_ffmpeg_ctx *ctx = vd->priv;
@@ -1322,6 +1417,9 @@ static int send_packet(struct mp_filter *vd, struct demux_packet *pkt)
         return 0;
 
     mp_set_av_packet(ctx->avpkt, pkt, &ctx->codec_timebase);
+
+    if (want_early_keyframe(vd, pkt))
+        decode_early_keyframe(vd);
 
     int ret = avcodec_send_packet(avctx, pkt ? ctx->avpkt : NULL);
     if (ret == AVERROR(EAGAIN) || ret == AVERROR_EOF)
@@ -1383,32 +1481,21 @@ static int decode_frame(struct mp_filter *vd)
         return ret;
     }
 
-    mp_codec_info_from_av(avctx, ctx->codec);
+    int err = 0;
+    struct mp_image *mpi = take_frame(vd, &err);
+    if (!mpi)
+        return err;
 
-    // If something was decoded successfully, it must return a frame with valid
-    // data.
-    mp_assert(ctx->pic->buf[0]);
-
-    struct mp_image *mpi = mp_image_from_av_frame(ctx->pic);
-    if (!mpi) {
-        av_frame_unref(ctx->pic);
-        return ret;
+    if (ctx->early_pts != MP_NOPTS_VALUE) {
+        // This frame was put out already, or it would have been shown before.
+        if (mpi->pts != MP_NOPTS_VALUE && mpi->pts <= ctx->early_pts) {
+            if (mpi->pts == ctx->early_pts)
+                ctx->early_pts = MP_NOPTS_VALUE;
+            talloc_free(mpi);
+            return 0;
+        }
+        ctx->early_pts = MP_NOPTS_VALUE;
     }
-
-    if (mpi->imgfmt == IMGFMT_CUDA && !mpi->planes[0]) {
-        MP_ERR(vd, "CUDA frame without data. This is a FFmpeg bug.\n");
-        talloc_free(mpi);
-        handle_err(vd);
-        return AVERROR_BUG;
-    }
-
-    ctx->hwdec_fail_count = 0;
-
-    mpi->pts = mp_pts_from_av(ctx->pic->pts, &ctx->codec_timebase);
-    mpi->dts = mp_pts_from_av(ctx->pic->pkt_dts, &ctx->codec_timebase);
-    mpi->pkt_duration = mp_pts_from_av(ctx->pic->duration, &ctx->codec_timebase);
-
-    av_frame_unref(ctx->pic);
 
     MP_TARRAY_APPEND(ctx, ctx->delay_queue, ctx->num_delay_queue, mpi);
     return ret;
@@ -1512,6 +1599,9 @@ static int control(struct mp_filter *vd, enum dec_ctrl cmd, void *arg)
     switch (cmd) {
     case VDCTRL_SET_FRAMEDROP:
         ctx->framedrop_flags = *(int *)arg;
+        return CONTROL_TRUE;
+    case VDCTRL_SET_EARLY_KEYFRAME:
+        ctx->early_keyframe = *(bool *)arg;
         return CONTROL_TRUE;
     case VDCTRL_SET_EXTRA_HW_FRAMES:
         ctx->extra_hw_frames_hint = *(int *)arg;

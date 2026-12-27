@@ -441,7 +441,12 @@ static void mp_seek(MPContext *mpctx, struct seek_params seek)
     if (mpctx->stop_play == AT_END_OF_FILE)
         mpctx->stop_play = KEEP_PLAYING;
 
-    mpctx->start_timestamp = mp_time_sec();
+    // Showing the first frame early means decoding it twice. That would slow down
+    // seeks which come in quick succession.
+    double now = mp_time_sec();
+    mpctx->want_preview = now - mpctx->start_timestamp > 0.5;
+
+    mpctx->start_timestamp = now;
     mp_wakeup_core(mpctx);
 
     mp_notify(mpctx, MPV_EVENT_SEEK, NULL);

@@ -360,6 +360,8 @@ typedef struct MPContext {
     double display_sync_error;
     // Number of mistimed frames.
     int mistimed_frames_total;
+    bool want_preview;      // show the first frame as early as possible
+    bool preview_shown;     // see show_preview()
     bool hrseek_active;     // skip all data until hrseek_pts
     bool hrseek_lastframe;  // drop everything until last frame reached
     bool hrseek_backstep;   // go to frame before seek target

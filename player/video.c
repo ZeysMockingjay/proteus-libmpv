@@ -124,6 +124,8 @@ void reset_video_state(struct MPContext *mpctx)
     mpctx->display_sync_error = 0;
     mpctx->display_sync_active = 0;
 
+    mpctx->preview_shown = false;
+
     mpctx->video_status = mpctx->vo_chain ? STATUS_SYNCING : STATUS_EOF;
 }
 
@@ -516,6 +518,11 @@ static int video_output_image(struct MPContext *mpctx, bool *logical_eof)
         if (!hrseek && mpctx->playback_pts != MP_NOPTS_VALUE) {
             hrseek = true;
             hrseek_pts = mpctx->playback_pts;
+        }
+        if (vo_c->track && vo_c->track->dec) {
+            mp_decoder_wrapper_set_early_keyframe(vo_c->track->dec,
+                mpctx->want_preview && !hrseek && !vo_c->is_sparse &&
+                mpctx->play_dir > 0 && use_video_lookahead(mpctx));
         }
     }
 
@@ -1082,6 +1089,84 @@ static void apply_video_crop(struct MPContext *mpctx, struct vo *vo)
     }
 }
 
+// Make sure that the VO can take mpctx->next_frames[0].
+// Returns 1 if it can, 0 if it has to finish something first, -1 on errors.
+static int configure_vo(struct MPContext *mpctx, struct vo *vo)
+{
+    // Inject vo crop to notify and reconfig if needed
+    apply_video_crop(mpctx, vo);
+
+    // Filter output is different from VO input?
+    struct mp_image_params *p = &mpctx->next_frames[0]->params;
+    if (!vo->params || !mp_image_params_static_equal(p, vo->params)) {
+        // Changing config deletes the current frame; wait until it's finished.
+        if (vo_still_displaying(vo)) {
+            vo_request_wakeup_on_done(vo);
+            return 0;
+        }
+
+        const struct vo_driver *info = mpctx->video_out->driver;
+        char extra[20] = {0};
+        if (p->p_w != p->p_h) {
+            int d_w, d_h;
+            mp_image_params_get_dsize(p, &d_w, &d_h);
+            snprintf(extra, sizeof(extra), " => %dx%d", d_w, d_h);
+        }
+        char sfmt[20] = {0};
+        if (p->hw_subfmt)
+            snprintf(sfmt, sizeof(sfmt), "[%s]", mp_imgfmt_to_name(p->hw_subfmt));
+        MP_INFO(mpctx, "VO: [%s] %dx%d%s %s%s\n",
+                info->name, p->w, p->h, extra, mp_imgfmt_to_name(p->imgfmt), sfmt);
+        MP_VERBOSE(mpctx, "VO: Description: %s\n", info->description);
+
+        int vo_r = vo_reconfig2(vo, mpctx->next_frames[0]);
+        if (vo_r < 0) {
+            mpctx->error_playing = MPV_ERROR_VO_INIT_FAILED;
+            return -1;
+        }
+        mp_notify(mpctx, MPV_EVENT_VIDEO_RECONFIG, NULL);
+    } else {
+        // Update parameters that don't require reconfiguring the VO.
+        mp_mutex_lock(&vo->params_mutex);
+        mp_image_params_update_dynamic(vo->params, p, vo->has_peak_detect_values);
+        mp_mutex_unlock(&vo->params_mutex);
+    }
+
+    return 1;
+}
+
+// Normal playback has to wait until there are two frames, and until audio is
+// ready. Show the first frame after a start or seek before that. This doesn't
+// change the playback state, the same frame is queued again when playback starts.
+static void show_preview(struct MPContext *mpctx)
+{
+    struct vo_chain *vo_c = mpctx->vo_chain;
+    struct vo *vo = vo_c->vo;
+
+    if (mpctx->preview_shown || mpctx->video_status != STATUS_SYNCING ||
+        mpctx->num_next_frames != 1 || mpctx->hrseek_active ||
+        mpctx->playback_pts != MP_NOPTS_VALUE || mpctx->encode_lavc_ctx ||
+        vo_c->is_sparse || mpctx->play_dir < 0 || mpctx->step_frames > 0 ||
+        (vo->driver->caps & (VO_CAP_NORETAIN | VO_CAP_UNTIMED)))
+        return;
+
+    if (configure_vo(mpctx, vo) <= 0 || !vo_is_ready_for_frame(vo, -1))
+        return;
+
+    osd_set_force_video_pts(mpctx->osd, MP_NOPTS_VALUE);
+
+    struct vo_frame frame = {
+        .pts = mp_time_ns(),
+        .duration = -1,
+        .num_frames = 1,
+        .num_vsyncs = 1,
+        .frames = {mpctx->next_frames[0]},
+    };
+    vo_queue_frame(vo, vo_frame_ref(&frame));
+    mpctx->preview_shown = true;
+    MP_DBG(mpctx, "showing the first frame early\n");
+}
+
 void write_video(struct MPContext *mpctx)
 {
     struct MPOpts *opts = mpctx->opts;
@@ -1114,6 +1199,9 @@ void write_video(struct MPContext *mpctx)
 
     if (r < 0)
         goto error;
+
+    if (r == VD_WAIT || r == VD_PROGRESS)
+        show_preview(mpctx);
 
     if (r == VD_WAIT) {
         // Heuristic to detect underruns.
@@ -1215,44 +1303,11 @@ void write_video(struct MPContext *mpctx)
         }
     }
 
-    // Inject vo crop to notify and reconfig if needed
-    apply_video_crop(mpctx, vo);
-
-    // Filter output is different from VO input?
-    struct mp_image_params *p = &mpctx->next_frames[0]->params;
-    if (!vo->params || !mp_image_params_static_equal(p, vo->params)) {
-        // Changing config deletes the current frame; wait until it's finished.
-        if (vo_still_displaying(vo)) {
-            vo_request_wakeup_on_done(vo);
-            return;
-        }
-
-        const struct vo_driver *info = mpctx->video_out->driver;
-        char extra[20] = {0};
-        if (p->p_w != p->p_h) {
-            int d_w, d_h;
-            mp_image_params_get_dsize(p, &d_w, &d_h);
-            snprintf(extra, sizeof(extra), " => %dx%d", d_w, d_h);
-        }
-        char sfmt[20] = {0};
-        if (p->hw_subfmt)
-            snprintf(sfmt, sizeof(sfmt), "[%s]", mp_imgfmt_to_name(p->hw_subfmt));
-        MP_INFO(mpctx, "VO: [%s] %dx%d%s %s%s\n",
-                info->name, p->w, p->h, extra, mp_imgfmt_to_name(p->imgfmt), sfmt);
-        MP_VERBOSE(mpctx, "VO: Description: %s\n", info->description);
-
-        int vo_r = vo_reconfig2(vo, mpctx->next_frames[0]);
-        if (vo_r < 0) {
-            mpctx->error_playing = MPV_ERROR_VO_INIT_FAILED;
-            goto error;
-        }
-        mp_notify(mpctx, MPV_EVENT_VIDEO_RECONFIG, NULL);
-    } else {
-        // Update parameters that don't require reconfiguring the VO.
-        mp_mutex_lock(&vo->params_mutex);
-        mp_image_params_update_dynamic(vo->params, p, vo->has_peak_detect_values);
-        mp_mutex_unlock(&vo->params_mutex);
-    }
+    int configured = configure_vo(mpctx, vo);
+    if (configured < 0)
+        goto error;
+    if (!configured)
+        return;
 
     mpctx->time_frame -= get_relative_time(mpctx);
     update_avsync_before_frame(mpctx);

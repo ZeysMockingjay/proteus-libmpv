@@ -1853,6 +1853,8 @@ static void play_current_file(struct MPContext *mpctx)
     mp_filter_graph_set_max_run_time(mpctx->filter_root, 0.1);
 
     reset_playback_state(mpctx);
+    mpctx->start_timestamp = -1e9;
+    mpctx->want_preview = true;
 
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
     if (mpctx->playlist->num_entries > 3)

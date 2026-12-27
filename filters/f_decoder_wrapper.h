@@ -49,6 +49,10 @@ void mp_decoder_wrapper_set_extra_hw_frames(struct mp_decoder_wrapper *d, int n)
 
 // Legacy decoder framedrop control.
 void mp_decoder_wrapper_set_frame_drops(struct mp_decoder_wrapper *d, int num);
+
+// Whether the first keyframe after a reset is wanted as early as possible, even
+// if the decoder has to do it twice for that.
+void mp_decoder_wrapper_set_early_keyframe(struct mp_decoder_wrapper *d, bool early);
 int mp_decoder_wrapper_get_frames_dropped(struct mp_decoder_wrapper *d);
 
 double mp_decoder_wrapper_get_container_fps(struct mp_decoder_wrapper *d);
@@ -81,6 +85,8 @@ enum dec_ctrl {
     // int*: extra hw surfaces retained
     VDCTRL_SET_EXTRA_HW_FRAMES,
     VDCTRL_CHECK_FORCED_EOF,
+    // bool*: put out the first keyframe after a reset as early as possible
+    VDCTRL_SET_EARLY_KEYFRAME,
 };
 
 int mp_decoder_wrapper_control(struct mp_decoder_wrapper *d,

@@ -2038,6 +2038,11 @@ Video
     on the machine and use that, up to the maximum of 16. You can set more than
     16 threads manually.
 
+``--vd-lavc-early-keyframe=<yes|no>``
+    Decode the first keyframe after a start or seek on its own, so that it can be
+    shown right away (default: yes). Otherwise, it appears only after the decoder
+    has got as many frames as it has threads. This decodes one frame twice.
+
 ``--vd-lavc-assume-old-x264=<yes|no>``
     Assume the video was encoded by an old, buggy x264 version (default: no).
     Normally, this is autodetected by libavcodec. But if the bitstream contains

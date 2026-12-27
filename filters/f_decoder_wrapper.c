@@ -233,6 +233,7 @@ struct priv {
     bool attached_picture;
     bool pts_reset;
     int attempt_framedrops; // try dropping this many frames
+    bool early_keyframe;
     int dropped_frames; // total frames _probably_ dropped
     int extra_hw_frames; // extra surfaces retained outside the decoder
 
@@ -562,6 +563,14 @@ void mp_decoder_wrapper_set_frame_drops(struct mp_decoder_wrapper *d, int num)
     struct priv *p = d->f->priv;
     mp_mutex_lock(&p->cache_lock);
     p->attempt_framedrops = num;
+    mp_mutex_unlock(&p->cache_lock);
+}
+
+void mp_decoder_wrapper_set_early_keyframe(struct mp_decoder_wrapper *d, bool early)
+{
+    struct priv *p = d->f->priv;
+    mp_mutex_lock(&p->cache_lock);
+    p->early_keyframe = early;
     mp_mutex_unlock(&p->cache_lock);
 }
 
@@ -1005,13 +1014,17 @@ static void feed_packet(struct priv *p)
         mp_mutex_lock(&p->cache_lock);
         if (p->attempt_framedrops)
             framedrop_type = 1;
+        bool early_keyframe = p->early_keyframe;
         mp_mutex_unlock(&p->cache_lock);
 
         if (start_pts != MP_NOPTS_VALUE && packet && p->play_dir > 0 &&
             packet->pts < start_pts - .005 && !p->has_broken_packet_pts)
             framedrop_type = 2;
 
+        early_keyframe &= framedrop_type == 0;
+
         p->decoder->control(p->decoder->f, VDCTRL_SET_FRAMEDROP, &framedrop_type);
+        p->decoder->control(p->decoder->f, VDCTRL_SET_EARLY_KEYFRAME, &early_keyframe);
     }
 
     if (!p->dec_dispatch && p->public.recorder_sink)
