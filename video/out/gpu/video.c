@@ -1732,30 +1732,33 @@ found:
 // load the result back into vec4 color. Offsets applied by the hooks are
 // accumulated in tex_trans, and the FBO is dimensioned according
 // to p->texture_w/h
-static void pass_opt_hook_point(struct gl_video *p, const char *name,
-                                struct gl_transform *tex_trans)
+// Whether a user shader reads or replaces the texture with this name.
+static bool pass_is_hooked(struct gl_video *p, const char *name)
 {
-    if (!name)
-        return;
-
     for (int i = 0; i < p->num_tex_hooks; i++) {
         struct tex_hook *hook = &p->tex_hooks[i];
 
         for (int h = 0; h < SHADER_MAX_HOOKS; h++) {
             if (hook->hook_tex[h] && strcmp(hook->hook_tex[h], name) == 0)
-                goto found;
+                return true;
         }
 
         for (int b = 0; b < SHADER_MAX_BINDS; b++) {
             if (hook->bind_tex[b] && strcmp(hook->bind_tex[b], name) == 0)
-                goto found;
+                return true;
         }
     }
 
-    // Nothing uses this texture, don't bother storing it
-    return;
+    return false;
+}
 
-found: ;
+static void pass_opt_hook_point(struct gl_video *p, const char *name,
+                                struct gl_transform *tex_trans)
+{
+    // If nothing uses this texture, don't bother storing it
+    if (!name || !pass_is_hooked(p, name))
+        return;
+
     struct ra_tex **tex = next_hook_tex(p);
     finish_pass_tex(p, tex, p->texture_w, p->texture_h);
     struct image img = image_wrap(*tex, PLANE_RGB, p->components);
@@ -1949,8 +1952,26 @@ static void reinit_scaler(struct gl_video *p, struct scaler *scaler,
 }
 
 // Special helper for sampling from two separated stages
-static void pass_sample_separated(struct gl_video *p, struct image src,
-                                  struct scaler *scaler, int w, int h)
+static void pass_describe_scaler(struct gl_video *p, struct scaler *scaler,
+                                 enum plane_type type)
+{
+    const char *scaler_opt[] = {
+        [SCALER_SCALE] = "scale",
+        [SCALER_DSCALE] = "dscale",
+        [SCALER_CSCALE] = "cscale",
+        [SCALER_TSCALE] = "tscale",
+    };
+
+    pass_describe(p, "%s=%s (%s)", scaler_opt[scaler->index],
+                  m_opt_choice_str(scaler->conf.kernel.functions,
+                                   scaler->conf.kernel.function),
+                  plane_names[type]);
+}
+
+// Run the first pass of a separated scaler. The returned image is the input of
+// the second pass, see pass_sample_separated_x().
+static struct image pass_sample_separated_y(struct gl_video *p, struct image src,
+                                            struct scaler *scaler, int h)
 {
     // Separate the transformation into x and y components, per pass
     struct gl_transform t_x = {
@@ -1970,14 +1991,27 @@ static void pass_sample_separated(struct gl_video *p, struct image src,
     GLSLF("color *= %f;\n", src.multiplier);
     finish_pass_tex_comps(p, &scaler->sep_fbo, src.w, h, src.components);
 
-    // Second pass (scale only in the x dir)
     src = image_wrap(scaler->sep_fbo, src.type, src.components);
     src.transform = t_x;
+    return src;
+}
+
+// Second pass (scale only in the x dir)
+static void pass_sample_separated_x(struct gl_video *p, struct image src,
+                                    struct scaler *scaler)
+{
     pass_describe(p, "%s second pass",
                   m_opt_choice_str(scaler->conf.kernel.functions,
                                    scaler->conf.kernel.function));
     sampler_prelude(p->sc, pass_bind(p, src));
     pass_sample_separated_gen(p->sc, scaler, 1, 0);
+}
+
+static void pass_sample_separated(struct gl_video *p, struct image src,
+                                  struct scaler *scaler, int w, int h)
+{
+    src = pass_sample_separated_y(p, src, scaler, h);
+    pass_sample_separated_x(p, src, scaler);
 }
 
 // Picks either the compute shader version or the regular sampler version
@@ -2035,18 +2069,7 @@ static void pass_sample(struct gl_video *p, struct image img,
 {
     reinit_scaler(p, scaler, conf, scale_factor, filter_sizes);
 
-    // Describe scaler
-    const char *scaler_opt[] = {
-        [SCALER_SCALE] = "scale",
-        [SCALER_DSCALE] = "dscale",
-        [SCALER_CSCALE] = "cscale",
-        [SCALER_TSCALE] = "tscale",
-    };
-
-    pass_describe(p, "%s=%s (%s)", scaler_opt[scaler->index],
-                  m_opt_choice_str(scaler->conf.kernel.functions,
-                                   scaler->conf.kernel.function),
-                  plane_names[img.type]);
+    pass_describe_scaler(p, scaler, img.type);
 
     bool is_separated = scaler->kernel && !scaler->kernel->polar;
 
@@ -2471,6 +2494,9 @@ static void pass_read_video(struct gl_video *p)
     struct mp_rect_f ref = src;
     gl_transform_rect(p->texture_offset, &ref);
 
+    // A chroma plane for which the second pass of the scaler is still missing
+    int deferred = -1;
+
     // Explicitly scale all of the textures that don't match
     for (int n = 0; n < 4; n++) {
         if (img[n].type == PLANE_NONE)
@@ -2549,6 +2575,19 @@ static void pass_read_video(struct gl_video *p)
         // bilinear scaling is a free no-op thanks to GPU sampling
         if (conf->kernel.function != SCALER_BILINEAR) {
             GLSLF("// upscaling plane %d\n", n);
+            reinit_scaler(p, scaler, conf, 1.0, filter_sizes);
+            if (img[n].type == PLANE_CHROMA && deferred < 0 &&
+                scaler->kernel && !scaler->kernel->polar &&
+                !pass_is_hooked(p, name) &&
+                !(p->ra->caps & RA_CAP_PARALLEL_COMPUTE))
+            {
+                // The second pass has the size of the combined planes, so it can
+                // be a part of combining them. This saves a large texture.
+                pass_describe_scaler(p, scaler, img[n].type);
+                img[n] = pass_sample_separated_y(p, img[n], scaler, p->texture_h);
+                deferred = n;
+                continue;
+            }
             pass_sample(p, img[n], scaler, conf, 1.0, p->texture_w, p->texture_h);
             finish_pass_tex_comps(p, &p->scale_tex[n], p->texture_w, p->texture_h,
                                   img[n].components);
@@ -2560,11 +2599,20 @@ static void pass_read_video(struct gl_video *p)
     }
 
     // All planes are of the same size and properly aligned at this point
+    if (deferred >= 0) {
+        pass_sample_separated_x(p, img[deferred], &p->scaler[SCALER_CSCALE]);
+        GLSL(vec4 scaled_chroma = color;)
+        GLSL(color = vec4(0.0, 0.0, 0.0, 1.0);)
+    }
     pass_describe(p, "combining planes");
     int coord = 0;
     for (int i = 0; i < 4; i++) {
-        if (img[i].type != PLANE_NONE)
+        if (i == deferred) {
+            for (int c = 0; c < img[i].components; c++)
+                GLSLF("color.%c = scaled_chroma.%c;\n", "rgba"[coord++], "rgba"[c]);
+        } else if (img[i].type != PLANE_NONE) {
             copy_image(p, &coord, img[i]);
+        }
     }
     p->components = coord;
 }
