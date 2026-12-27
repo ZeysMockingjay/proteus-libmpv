@@ -59,6 +59,10 @@ enum mp_voctrl {
     VOCTRL_RESET = 1,
     /* Handle input and redraw events, called by vo_check_events() */
     VOCTRL_CHECK_EVENTS,
+    /* a video like this is about to be shown, so get everything ready that does
+       not need the first picture. Can be sent several times if it isn't clear
+       yet what the decoder will put out. */
+    VOCTRL_PREPARE,                     // struct mp_image_params*
     /* signal a device pause */
     VOCTRL_PAUSE,
     /* start/resume playback */

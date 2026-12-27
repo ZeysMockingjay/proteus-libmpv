@@ -99,6 +99,8 @@ struct mpv_render_context {
     bool need_resize;
     bool need_reset;
     bool need_update_external;
+    struct mp_image_params prepare[2]; // probable videos, VOCTRL_PREPARE
+    int num_prepare;
     struct vo *vo;
     uint64_t frame_id_offset;       // added to the frame IDs of the VO
     uint64_t last_frame_id;         // highest ID a frame was passed on with
@@ -335,12 +337,52 @@ bool mp_render_context_acquire(mpv_render_context *ctx)
     return atomic_compare_exchange_strong(&ctx->in_use, &prev, true);
 }
 
+// Called with ctx->lock held. Unlocks it while drawing, because the decoder must
+// be able to pass on the first picture meanwhile.
+static void prepare(struct mpv_render_context *ctx, mpv_render_param *params)
+{
+    struct mp_image_params next = ctx->prepare[0];
+    ctx->num_prepare--;
+    ctx->prepare[0] = ctx->prepare[1];
+
+    int w, h;
+    if (ctx->renderer->fns->get_target_size(ctx->renderer, params, &w, &h) < 0)
+        return;
+
+    m_config_cache_update(ctx->vo_opts_cache);
+
+    struct mp_rect src, dst;
+    struct mp_osd_res osd;
+    mp_get_src_dst_rects(ctx->log, ctx->vo_opts, ctx->renderer->driver_caps,
+                         &next, w, abs(h), 1.0, &src, &dst, &osd);
+
+    mp_mutex_unlock(&ctx->lock);
+    ctx->renderer->fns->prepare(ctx->renderer, params, &next, &src, &dst, &osd);
+    mp_mutex_lock(&ctx->lock);
+
+    ctx->need_resize = true;
+}
+
 int mpv_render_context_render(mpv_render_context *ctx, mpv_render_param *params)
 {
+    bool more = false;
+
     mp_mutex_lock(&ctx->lock);
 
     int do_render =
         !GET_MPV_RENDER_PARAM(params, MPV_RENDER_PARAM_SKIP_RENDERING, int, 0);
+
+    // Get ready for a video that is being opened. One step per call, so that this
+    // doesn't hold up the first picture for long if it is there already.
+    if (ctx->next_frame || ctx->cur_frame || ctx->img_params.imgfmt)
+        ctx->num_prepare = 0;
+    if (do_render && ctx->num_prepare) {
+        if (ctx->need_reconfig)
+            ctx->renderer->fns->reconfig(ctx->renderer, &ctx->img_params);
+        ctx->need_reconfig = false;
+        prepare(ctx, params);
+        more = ctx->num_prepare;
+    }
 
     if (do_render) {
         int vp_w, vp_h;
@@ -416,6 +458,9 @@ int mpv_render_context_render(mpv_render_context *ctx, mpv_render_param *params)
     if (frame != &dummy)
         talloc_free(frame);
 
+    if (more)
+        update(ctx);
+
     if (GET_MPV_RENDER_PARAM(params, MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
                              int, 1))
     {
@@ -445,7 +490,7 @@ uint64_t mpv_render_context_update(mpv_render_context *ctx)
     mp_dispatch_queue_process(ctx->dispatch, 0);
 
     mp_mutex_lock(&ctx->lock);
-    if (ctx->next_frame)
+    if (ctx->next_frame || ctx->num_prepare)
         res |= MPV_RENDER_UPDATE_FRAME;
     mp_mutex_unlock(&ctx->lock);
     return res;
@@ -616,6 +661,19 @@ static int control(struct vo *vo, uint32_t request, void *data)
         mp_mutex_unlock(&ctx->lock);
         vo->want_redraw = true;
         return VO_TRUE;
+    case VOCTRL_PREPARE: {
+        struct mp_image_params *params = data;
+        mp_mutex_lock(&ctx->lock);
+        bool ok = ctx->renderer->fns->prepare && !ctx->img_params.imgfmt &&
+                  ctx->num_prepare < MP_ARRAY_SIZE(ctx->prepare) &&
+                  ctx->imgfmt_supported[params->imgfmt - IMGFMT_START];
+        if (ok)
+            ctx->prepare[ctx->num_prepare++] = *params;
+        mp_mutex_unlock(&ctx->lock);
+        if (ok)
+            update(ctx);
+        return ok;
+    }
     case VOCTRL_PAUSE:
         vo->want_redraw = true;
         return VO_TRUE;
@@ -703,6 +761,7 @@ static void uninit(struct vo *vo)
     ctx->need_resize = true;
     ctx->need_update_external = true;
     ctx->need_reset = true;
+    ctx->num_prepare = 0;
     ctx->vo = NULL;
     ctx->frame_id_offset = ctx->last_frame_id;
 

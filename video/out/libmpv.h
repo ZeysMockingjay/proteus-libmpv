@@ -75,6 +75,13 @@ struct render_backend_fns {
     // Implementation of mpv_render_context_render().
     int (*render)(struct render_backend *ctx, mpv_render_param *params,
                   struct vo_frame *frame);
+    // Draw a black picture with these parameters, so that everything that is made
+    // on first use is there already when the real video starts. Whatever this
+    // leaves in the target is cleared by the next render(). Only called while no
+    // video is configured. Optional.
+    void (*prepare)(struct render_backend *ctx, mpv_render_param *params,
+                    struct mp_image_params *img_params, struct mp_rect *src,
+                    struct mp_rect *dst, struct mp_osd_res *osd);
     // Free all data in ctx->priv.
     void (*destroy)(struct render_backend *ctx);
 };

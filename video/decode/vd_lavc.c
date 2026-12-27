@@ -733,6 +733,64 @@ static void init_avctx(struct mp_filter *vd)
     struct mp_codec_params *c = ctx->codec;
 
     m_config_cache_update(ctx->opts_cache);
+// Let the VO get ready while the decoder still works on the first picture. This
+// guesses what the decoder will put out. A wrong guess doesn't hurt, the first
+// picture just isn't shown any sooner then.
+static void prepare_vo(struct mp_filter *vd)
+{
+    vd_ffmpeg_ctx *ctx = vd->priv;
+    struct mp_codec_params *c = ctx->codec;
+    const char *codec = c->codec;
+    const uint8_t *ex = c->extradata;
+
+    if (!ctx->vo || !codec || c->disp_w < 1 || c->disp_h < 1 || c->dovi)
+        return;
+
+    int depth = 8;
+    bool is_420 = true;
+    if (strcmp(codec, "h264") == 0) {
+        if (c->extradata_size >= 4 && ex[0] == 1)
+            is_420 = ex[1] <= 100; // avcC, up to High profile
+    } else if (strcmp(codec, "hevc") == 0) {
+        if (c->extradata_size >= 23 && ex[0] == 1) { // hvcC
+            is_420 = (ex[16] & 3) == 1;
+            depth = 8 + (ex[17] & 7);
+        }
+    } else if (strcmp(codec, "av1") == 0) {
+        if (c->extradata_size >= 4 && ex[0] == 0x81) { // av1C
+            is_420 = (ex[2] & 0x1c) == 0x0c;
+            depth = ex[2] & 0x40 ? 10 : 8;
+        }
+    } else if (strcmp(codec, "vp9") == 0) {
+        depth = pl_color_transfer_is_hdr(c->color.transfer) ? 10 : 8;
+    } else if (strcmp(codec, "vp8") != 0 && strcmp(codec, "mpeg2video") != 0 &&
+               strcmp(codec, "mpeg4") != 0 && strcmp(codec, "vc1") != 0)
+    {
+        return;
+    }
+    if (!is_420 || (depth != 8 && depth != 10))
+        return;
+
+    struct mp_image_params params = {
+        .imgfmt = ctx->use_hwdec
+            ? (depth == 8 ? IMGFMT_NV12 : IMGFMT_P010)
+            : pixfmt2imgfmt(depth == 8 ? AV_PIX_FMT_YUV420P : AV_PIX_FMT_YUV420P10),
+        .w = c->disp_w,
+        .h = c->disp_h,
+        .p_w = c->par_w > 0 && c->par_h > 0 ? c->par_w : 1,
+        .p_h = c->par_w > 0 && c->par_h > 0 ? c->par_h : 1,
+        .color = c->color,
+        .repr = c->repr,
+        .chroma_location = c->chroma_location,
+        .rotate = c->rotate,
+        .stereo3d = c->stereo_mode,
+    };
+    if (params.chroma_location == PL_CHROMA_UNKNOWN)
+        params.chroma_location = PL_CHROMA_LEFT;
+    mp_image_params_guess_csp(&params);
+    vo_control_async(ctx->vo, VOCTRL_PREPARE, &params);
+}
+
 
     mp_assert(!ctx->avctx);
 
@@ -896,8 +954,11 @@ static void init_avctx(struct mp_filter *vd)
     // Sometimes, the first packet contains information required for correct
     // decoding of the rest of the stream. The only currently known case is the
     // x264 build number (encoded in a SEI element), needed to enable a
+    prepare_vo(vd);
+
     // workaround for broken 4:4:4 streams produced by older x264 versions.
-    if (lavc_codec->id == AV_CODEC_ID_H264 && c->first_packet) {
+    // Hardware neither decodes those nor cares about x264, so spare it the work.
+    if (lavc_codec->id == AV_CODEC_ID_H264 && c->first_packet && !ctx->use_hwdec) {
         mp_set_av_packet(ctx->avpkt, c->first_packet, &ctx->codec_timebase);
         avcodec_send_packet(avctx, ctx->avpkt);
         avcodec_receive_frame(avctx, ctx->pic);

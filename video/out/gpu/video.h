@@ -205,6 +205,9 @@ void gl_video_uninit(struct gl_video *p);
 void gl_video_set_osd_source(struct gl_video *p, struct osd_state *osd);
 bool gl_video_check_format(struct gl_video *p, int mp_format);
 void gl_video_config(struct gl_video *p, struct mp_image_params *params);
+// While this is set, what gets drawn is only meant to get ready for a video that
+// comes soon. The textures are kept for it.
+void gl_video_set_preparing(struct gl_video *p, bool preparing);
 void gl_video_render_frame(struct gl_video *p, struct vo_frame *frame,
                            const struct ra_fbo *fbo, int flags);
 void gl_video_resize(struct gl_video *p,

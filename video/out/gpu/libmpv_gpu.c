@@ -171,8 +171,8 @@ static int get_target_size(struct render_backend *ctx, mpv_render_param *params,
     return 0;
 }
 
-static int render(struct render_backend *ctx, mpv_render_param *params,
-                  struct vo_frame *frame)
+static int draw(struct render_backend *ctx, mpv_render_param *params,
+                struct vo_frame *frame, int flags)
 {
     struct priv *p = ctx->priv;
 
@@ -192,10 +192,48 @@ static int render(struct render_backend *ctx, mpv_render_param *params,
                                              &(int){0});
 
     struct ra_fbo target = {.tex = tex, .flip = flip};
-    gl_video_render_frame(p->renderer, frame, &target, RENDER_FRAME_DEF);
+    gl_video_render_frame(p->renderer, frame, &target, flags);
     p->context->fns->done_frame(p->context, frame->display_synced);
 
     return 0;
+}
+
+static int render(struct render_backend *ctx, mpv_render_param *params,
+                  struct vo_frame *frame)
+{
+    return draw(ctx, params, frame, RENDER_FRAME_DEF);
+}
+
+static void prepare(struct render_backend *ctx, mpv_render_param *params,
+                    struct mp_image_params *img_params, struct mp_rect *src,
+                    struct mp_rect *dst, struct mp_osd_res *osd)
+{
+    struct mp_image *mpi = mp_image_alloc(img_params->imgfmt, img_params->w,
+                                          img_params->h);
+    if (!mpi)
+        return;
+    mp_image_set_attributes(mpi, img_params);
+    mp_image_clear(mpi, 0, 0, mpi->w, mpi->h);
+    mpi->pts = 0;
+
+    struct priv *p = ctx->priv;
+    gl_video_set_preparing(p->renderer, true);
+
+    resize(ctx, src, dst, osd);
+    reconfig(ctx, img_params);
+
+    struct vo_frame frame = {
+        .current = mpi,
+        .num_frames = 1,
+        .frames = {mpi},
+        .num_vsyncs = 1,
+        .frame_id = 1,
+    };
+    draw(ctx, params, &frame, RENDER_SCREEN_COLOR);
+
+    reconfig(ctx, &(struct mp_image_params){0});
+    gl_video_set_preparing(p->renderer, false);
+    talloc_free(mpi);
 }
 
 static struct mp_image *get_image(struct render_backend *ctx, int imgfmt,
@@ -248,6 +286,7 @@ const struct render_backend_fns render_backend_gpu = {
     .resize = resize,
     .get_target_size = get_target_size,
     .render = render,
+    .prepare = prepare,
     .get_image = get_image,
     .screenshot = screenshot,
     .perfdata = perfdata,

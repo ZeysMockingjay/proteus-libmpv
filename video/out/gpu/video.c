@@ -205,6 +205,10 @@ struct gl_video {
     struct ra_tex *error_diffusion_tex[2];
     struct ra_tex *screen_tex;
     struct ra_tex *output_tex;
+    // Textures of the previous video, until the next one has been drawn once.
+    struct ra_tex *spare_tex[16];
+    int num_spare_tex;
+    bool preparing;
     struct ra_tex **hook_textures;
     int num_hook_textures;
     int idx_hook_textures;
@@ -656,33 +660,78 @@ static void reinit_osd(struct gl_video *p)
         p->osd = mpgl_osd_init(p->ra, p->log, p->osd_state);
 }
 
+static void free_spare_textures(struct gl_video *p)
+{
+    while (p->num_spare_tex)
+        ra_tex_free(p->ra, &p->spare_tex[--p->num_spare_tex]);
+}
+
+// Put away a texture that isn't needed anymore, so that the next video can take
+// it over. Large ones take the driver several times longer to create than one
+// picture may take.
+static void spare_texture(struct gl_video *p, struct ra_tex **tex)
+{
+    if (!*tex)
+        return;
+    if (p->num_spare_tex == MP_ARRAY_SIZE(p->spare_tex)) {
+        ra_tex_free(p->ra, tex);
+        return;
+    }
+    p->spare_tex[p->num_spare_tex++] = *tex;
+    *tex = NULL;
+}
+
+static bool resize_texture(struct gl_video *p, struct ra_tex **tex, int w, int h,
+                           const struct ra_format *fmt)
+{
+    if (*tex && (*tex)->params.w == w && (*tex)->params.h == h &&
+        (*tex)->params.format == fmt)
+        return true;
+
+    for (int n = 0; n < p->num_spare_tex; n++) {
+        struct ra_tex *spare = p->spare_tex[n];
+        if (spare->params.w == w && spare->params.h == h &&
+            spare->params.format == fmt)
+        {
+            ra_tex_free(p->ra, tex);
+            *tex = spare;
+            MP_TARRAY_REMOVE_AT(p->spare_tex, p->num_spare_tex, n);
+            return true;
+        }
+    }
+
+    return ra_tex_resize(p->ra, p->log, tex, w, h, fmt);
+}
+
 static void uninit_rendering(struct gl_video *p)
 {
+    // The lookup tables don't depend on the video. reinit_scaler() replaces them
+    // if the scaler changes.
     for (int n = 0; n < SCALER_COUNT; n++)
-        uninit_scaler(p, &p->scaler[n]);
+        spare_texture(p, &p->scaler[n].sep_fbo);
 
     ra_tex_free(p->ra, &p->dither_texture);
 
     for (int n = 0; n < 4; n++) {
-        ra_tex_free(p->ra, &p->merge_tex[n]);
-        ra_tex_free(p->ra, &p->scale_tex[n]);
-        ra_tex_free(p->ra, &p->integer_tex[n]);
-        ra_tex_free(p->ra, &p->chroma_tex[n]);
+        spare_texture(p, &p->merge_tex[n]);
+        spare_texture(p, &p->scale_tex[n]);
+        spare_texture(p, &p->integer_tex[n]);
+        spare_texture(p, &p->chroma_tex[n]);
     }
 
-    ra_tex_free(p->ra, &p->indirect_tex);
-    ra_tex_free(p->ra, &p->blend_subs_tex);
-    ra_tex_free(p->ra, &p->screen_tex);
-    ra_tex_free(p->ra, &p->output_tex);
+    spare_texture(p, &p->indirect_tex);
+    spare_texture(p, &p->blend_subs_tex);
+    spare_texture(p, &p->screen_tex);
+    spare_texture(p, &p->output_tex);
 
     for (int n = 0; n < 2; n++)
-        ra_tex_free(p->ra, &p->error_diffusion_tex[n]);
+        spare_texture(p, &p->error_diffusion_tex[n]);
 
     for (int n = 0; n < SURFACES_MAX; n++)
-        ra_tex_free(p->ra, &p->surfaces[n].tex);
+        spare_texture(p, &p->surfaces[n].tex);
 
     for (int n = 0; n < p->num_hook_textures; n++)
-        ra_tex_free(p->ra, &p->hook_textures[n]);
+        spare_texture(p, &p->hook_textures[n]);
 
     gl_video_reset_surfaces(p);
     gl_video_reset_hooks(p);
@@ -1394,7 +1443,7 @@ static void finish_pass_tex_comps(struct gl_video *p, struct ra_tex **dst_tex,
                                   int w, int h, int components)
 {
     const struct ra_format *fmt = get_fbo_format(p, components);
-    if (!ra_tex_resize(p->ra, p->log, dst_tex, w, h, fmt)) {
+    if (!resize_texture(p, dst_tex, w, h, fmt)) {
         cleanup_binds(p);
         gl_sc_reset(p->sc);
         return;
@@ -3718,9 +3767,9 @@ void gl_video_render_frame(struct gl_video *p, struct vo_frame *frame,
                     const struct ra_format *fmt = fbo->tex->params.format;
                     if (fmt->dummy_format)
                         fmt = p->fbo_format;
-                    r = ra_tex_resize(p->ra, p->log, &p->output_tex,
-                                      fbo->tex->params.w, fbo->tex->params.h,
-                                      fmt);
+                    r = resize_texture(p, &p->output_tex,
+                                       fbo->tex->params.w, fbo->tex->params.h,
+                                       fmt);
                 }
                 const struct ra_fbo *dest_fbo =
                     r ? &(struct ra_fbo) { .tex = p->output_tex, .color_space = fbo->color_space } : fbo;
@@ -3775,6 +3824,9 @@ done:
         float color[4] = {0.0, 0.05, 0.5, 1.0};
         p->ra->fns->clear(p->ra, fbo->tex, color, &target_rc);
     }
+
+    if (has_frame && !p->preparing)
+        free_spare_textures(p);
 
     p->frames_rendered++;
     pass_report_performance(p);
@@ -4314,6 +4366,9 @@ void gl_video_uninit(struct gl_video *p)
         return;
 
     uninit_video(p);
+    free_spare_textures(p);
+    for (int n = 0; n < SCALER_COUNT; n++)
+        uninit_scaler(p, &p->scaler[n]);
     ra_hwdec_ctx_uninit(&p->hwdec_ctx);
     gl_sc_destroy(p->sc);
 
@@ -4387,7 +4442,15 @@ void gl_video_config(struct gl_video *p, struct mp_image_params *params)
             init_video(p);
     }
 
+    if (!params->imgfmt && !p->preparing)
+        free_spare_textures(p);
+
     gl_video_reset_surfaces(p);
+}
+
+void gl_video_set_preparing(struct gl_video *p, bool preparing)
+{
+    p->preparing = preparing;
 }
 
 void gl_video_set_osd_source(struct gl_video *p, struct osd_state *osd)

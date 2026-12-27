@@ -685,6 +685,9 @@ void vo_control_async(struct vo *vo, int request, void *data)
     case VOCTRL_UPDATE_PLAYBACK_STATE:
         d[2] = talloc_dup(d, (struct voctrl_playback_state *)data);
         break;
+    case VOCTRL_PREPARE:
+        d[2] = talloc_dup(d, (struct mp_image_params *)data);
+        break;
     case VOCTRL_KILL_SCREENSAVER:
     case VOCTRL_RESTORE_SCREENSAVER:
         break;
