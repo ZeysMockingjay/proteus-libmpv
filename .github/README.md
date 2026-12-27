@@ -4,10 +4,14 @@
 
 # Proteus libmpv
 
-**The engine of Proteus: mpv for apps, tuned.**<br />
+**The engine of [Proteus](https://github.com/ZeysMockingjay/Proteus): mpv for apps, tuned.**<br />
 Films appear sooner, and the graphics chip has less to do.
 
 <sub>Based on <a href="https://github.com/mpv-player/mpv">mpv</a> 0.42 by the mpv developers</sub>
+
+<img src="../proteus/page/first-picture.webp" alt="Two players open the same film, slowed down ten times. The first picture appears after 95 milliseconds with this version, and after 176 milliseconds with mpv 0.42" width="760" />
+
+<sub>Drawn from the measured times, with a test film.</sub>
 
 <br />
 
@@ -28,6 +32,8 @@ Films appear sooner, and the graphics chip has less to do.
 [mpv](https://mpv.io) is a video player, and libmpv is the same player as a library, for apps that want to show films in their own window. ffmpeg decodes the picture and the sound, libmpv does the rest: timing, subtitles, colours, scaling and drawing.
 
 This version is a drop-in replacement for libmpv 0.42. It has the same functions and options, and nothing was removed.
+
+It was made for [Proteus](https://github.com/ZeysMockingjay/Proteus), a clean, glassy desktop player for Jellyfin, which plays every film with it. You can use it in any other app with libmpv as well.
 
 ## What is different?
 

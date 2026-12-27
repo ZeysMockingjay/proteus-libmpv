@@ -56,4 +56,4 @@ proteus/benchmark/clips.sh /tmp/films
 proteus/benchmark/run.sh $PWD/old $PWD/new /tmp/films
 ```
 
-`clips.sh` makes the test films, so there is nothing to download. `run.sh` overwrites [`results.jsonl`](results.jsonl), and [`graph.py`](graph.py) prints the table and draws the graph.
+`clips.sh` makes the test films, so there is nothing to download. `run.sh` overwrites [`results.jsonl`](results.jsonl), and [`graph.py`](graph.py) prints the table and draws the graph. [`race.py`](race.py) draws the animation of the main page from the same results.
