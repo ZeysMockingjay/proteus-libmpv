@@ -9,13 +9,13 @@ Films start and jump much sooner, and the graphics chip has less to do.
 
 <sub>Based on <a href="https://github.com/mpv-player/mpv">mpv</a> 0.42 by the mpv developers</sub>
 
-<img src="../proteus/page/first-picture.webp" alt="Two players open the same film, slowed down ten times. The first picture appears after 63 milliseconds with this version, and after 175 milliseconds with mpv 0.42" width="760" />
+<img src="../proteus/page/first-picture.webp" alt="Two players open the same film, slowed down ten times. The first picture appears after 56 milliseconds with this version, and after 164 milliseconds with mpv 0.42" width="760" />
 
 <sub>Drawn from the measured times, with a test film.</sub>
 
 <br />
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="../proteus/page/comparison-dark.svg" /><img src="../proteus/page/comparison-light.svg" alt="Compared with mpv 0.42: the first picture of a film appears after 63 instead of 175 milliseconds, and after 405 instead of 788 if the film is on a distant server. A jump takes 16 instead of 26 milliseconds, and 109 instead of 205 on a distant server. For each picture, the graphics chip works 6.4 instead of 8.9 milliseconds with a 1080p film, and 14.4 instead of 28.4 milliseconds with a 4K film." width="1000" /></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="../proteus/page/comparison-dark.svg" /><img src="../proteus/page/comparison-light.svg" alt="Compared with mpv 0.42: the first picture of a film appears after 56 instead of 164 milliseconds, and after 399 instead of 781 if the film is on a distant server. A jump takes 17 instead of 21 milliseconds, and 105 instead of 204 on a distant server. For each picture, the graphics chip works 6.2 instead of 7.2 milliseconds with a 1080p film, and 12.4 instead of 23.7 milliseconds with a 4K film." width="1000" /></picture>
 
 <sub>Measured on a laptop from 2016 (Core i7-6500U, HD Graphics 520), with the second connection for the distant server. [All numbers, and how to repeat the test](../proteus/benchmark/README.md)</sub>
 
@@ -50,12 +50,16 @@ It was made for [Proteus](https://github.com/ZeysMockingjay/Proteus), a clean, g
 
 **Faster over the internet**
 
-- The new option `curl-second-connection=yes` opens a second connection to the server. It fetches the index at the end of a film while the first one already loads the beginning, and is ready for the next jump. It is off by default, because a few servers only allow one connection.
+- The new command `prefetch` opens the film that will probably be played next, and loads its first seconds. `loadfile` then starts with what is already there. [How to use it](#prepare-a-film)
+- The index at the end of an MKV film is loaded in the background. mpv waits for it before the first picture, which takes long if a film has many subtitle tracks.
+- A film that starts in the middle no longer loads its beginning first.
+- The new option `curl-second-connection=yes` opens a second connection to the server. It fetches the index while the first one already loads the beginning, and is ready for the next jump. It is off by default, because a few servers only allow one connection.
 - A part of what was just played stays in memory, so jumping back a little needs no new request.
 
 **More stable**
 
 - Fixed a crash when an app closes libmpv and unloads it right away. A script could still be running at that moment.
+- Fixed a wrong calculation and an access from two threads at once, both found with the sanitizers of the compiler.
 - Fixes from newer versions of mpv: no stalls when the graphics chip is still busy with a picture, and less copying for compressed MKV tracks.
 
 **What stays the same:** decoding takes as long as before, because that is the job of ffmpeg. The picture differs by at most 1 of 255 brightness steps in almost every pixel. [More about that](../proteus/benchmark/README.md#is-the-picture-the-same)
@@ -71,6 +75,19 @@ sudo ninja -C build install
 ```
 
 You need the same tools and libraries as for mpv. They are listed in [its README](../README.md#compilation).
+
+### Prepare a film
+
+An app often knows early what will be played, for example when somebody opens the page of a film:
+
+```c
+const char *next[] = {"prefetch", url, "8MiB", "123.4", NULL};
+mpv_command(mpv, next);
+```
+
+The size says how much is loaded ahead, and the last value is the position in seconds. You can leave out both. Later, use `loadfile` with exactly the same address, and with `start=+123.4` and `hr-seek=no` for a position. `prefetch` with an empty address forgets the film again. Nothing is shown or played before `loadfile`, and a film that is open is never disturbed.
+
+### Pick single changes
 
 The changes are one commit each, so you can also pick the ones you like:
 

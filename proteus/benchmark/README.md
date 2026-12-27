@@ -4,23 +4,23 @@ Both versions are built with the same compiler, options, ffmpeg 7.1.3 and libpla
 
 | Median (range) | mpv 0.42 | Proteus libmpv |
 |---|---|---|
-| First picture, 1080p H.264 | 175 ms (171 ms to 185 ms) | 63 ms (56 ms to 76 ms) |
-| Graphics chip for each picture, 1080p H.264 | 8.9 ms (8.8 ms to 9.1 ms) | 6.4 ms (6.3 ms to 6.4 ms) |
-| Processor, 1080p H.264 | 4.9 % (4.8 % to 5.0 %) | 4.5 % (4.2 % to 4.8 %) |
-| Memory, 1080p H.264 | 161 MB (161 MB to 161 MB) | 136 MB (136 MB to 136 MB) |
-| First picture, 1080p HEVC, 10 bit | 225 ms (222 ms to 236 ms) | 81 ms (80 ms to 97 ms) |
-| Graphics chip for each picture, 1080p HEVC, 10 bit | 9.9 ms (9.5 ms to 10.6 ms) | 6.7 ms (6.6 ms to 6.8 ms) |
-| Processor, 1080p HEVC, 10 bit | 77.2 % (75.7 % to 78.3 %) | 69.4 % (68.5 % to 70.1 %) |
-| Memory, 1080p HEVC, 10 bit | 221 MB (220 MB to 221 MB) | 212 MB (212 MB to 212 MB) |
-| First picture, 4K HEVC | 416 ms (403 ms to 448 ms) | 216 ms (206 ms to 219 ms) |
-| Graphics chip for each picture, 4K HEVC | 28.4 ms (28.0 ms to 28.8 ms) | 14.4 ms (14.0 ms to 14.6 ms) |
-| Processor, 4K HEVC | 7.1 % (6.9 % to 7.4 %) | 6.4 % (6.1 % to 7.1 %) |
-| Memory, 4K HEVC | 253 MB (252 MB to 253 MB) | 188 MB (188 MB to 188 MB) |
-| Jump, 1080p H.264 | 26 ms (24 ms to 31 ms) | 16 ms (12 ms to 20 ms) |
-| Jump, 1080p HEVC, 10 bit | 100 ms (97 ms to 108 ms) | 67 ms (64 ms to 67 ms) |
-| First picture, distant server | 788 ms (784 ms to 792 ms) | 405 ms (401 ms to 407 ms) |
-| First picture in the middle of the film, distant server | 1190 ms (1190 ms to 1193 ms) | 655 ms (649 ms to 656 ms) |
-| Jump, distant server | 205 ms (204 ms to 210 ms) | 109 ms (108 ms to 113 ms) |
+| First picture, 1080p H.264 | 164 ms (155 ms to 170 ms) | 56 ms (52 ms to 66 ms) |
+| Graphics chip for each picture, 1080p H.264 | 7.2 ms (6.9 ms to 9.0 ms) | 6.2 ms (6.0 ms to 6.5 ms) |
+| Processor, 1080p H.264 | 4.7 % (4.5 % to 4.7 %) | 4.1 % (4.0 % to 4.3 %) |
+| Memory, 1080p H.264 | 154 MB (154 MB to 155 MB) | 129 MB (129 MB to 130 MB) |
+| First picture, 1080p HEVC, 10 bit | 207 ms (202 ms to 233 ms) | 78 ms (77 ms to 82 ms) |
+| Graphics chip for each picture, 1080p HEVC, 10 bit | 8.7 ms (8.2 ms to 9.3 ms) | 6.5 ms (6.5 ms to 6.5 ms) |
+| Processor, 1080p HEVC, 10 bit | 68.1 % (67.4 % to 70.3 %) | 62.8 % (62.5 % to 65.1 %) |
+| Memory, 1080p HEVC, 10 bit | 214 MB (213 MB to 214 MB) | 205 MB (205 MB to 209 MB) |
+| First picture, 4K HEVC | 366 ms (360 ms to 391 ms) | 193 ms (184 ms to 202 ms) |
+| Graphics chip for each picture, 4K HEVC | 23.7 ms (23.6 ms to 24.9 ms) | 12.4 ms (12.2 ms to 13.8 ms) |
+| Processor, 4K HEVC | 7.1 % (6.9 % to 7.3 %) | 6.4 % (6.1 % to 6.7 %) |
+| Memory, 4K HEVC | 246 MB (245 MB to 246 MB) | 181 MB (181 MB to 182 MB) |
+| Jump, 1080p H.264 | 21 ms (20 ms to 22 ms) | 17 ms (15 ms to 18 ms) |
+| Jump, 1080p HEVC, 10 bit | 86 ms (84 ms to 92 ms) | 59 ms (58 ms to 60 ms) |
+| First picture, distant server | 781 ms (779 ms to 784 ms) | 399 ms (397 ms to 408 ms) |
+| First picture in the middle of the film, distant server | 1184 ms (1183 ms to 1185 ms) | 492 ms (491 ms to 497 ms) |
+| Jump, distant server | 204 ms (203 ms to 205 ms) | 105 ms (104 ms to 107 ms) |
 
 - **First picture** is the time from opening the file until the first picture is drawn. It includes everything: finding the tracks, starting the decoder and preparing the graphics chip.
 - **Jump** is the time from the command until the new picture is drawn, to the keyframe before the chosen moment (`hr-seek=no`). The film is held shortly before, so that no older picture is mistaken for the new one. The numbers of earlier versions of this page were measured without that, and can't be compared.
