@@ -1286,8 +1286,7 @@ static MP_THREAD_VOID open_demux_thread(void *ctx)
         .stream_flags = mpctx->open_url_flags,
         .stream_record = true,
         .is_top_level = true,
-        .allow_playlist_create = mpctx->playlist->num_entries <= 1 &&
-                                 !mpctx->playlist->playlist_dir,
+        .allow_playlist_create = mpctx->open_allow_playlist_create,
     };
     struct demuxer *demux =
         demux_open_url(mpctx->open_url, &p, mpctx->open_cancel, mpctx->global);
@@ -1365,6 +1364,9 @@ static void start_open(struct MPContext *mpctx, const char *url, int url_flags,
     mpctx->open_url = talloc_strdup(NULL, url);
     mpctx->open_format = talloc_strdup(NULL, mpctx->opts->demuxer_name);
     mpctx->open_url_flags = url_flags;
+    // The thread must not access the playlist, because it can change meanwhile.
+    mpctx->open_allow_playlist_create = mpctx->playlist->num_entries <= 1 &&
+                                        !mpctx->playlist->playlist_dir;
     mpctx->open_for_prefetch = for_prefetch && mpctx->opts->demuxer_thread;
     mpctx->open_read_limit = read_limit;
     mpctx->open_start = start;

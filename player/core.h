@@ -484,6 +484,7 @@ typedef struct MPContext {
     char *open_url;
     char *open_format;
     int open_url_flags;
+    bool open_allow_playlist_create;
     bool open_for_prefetch;
     int64_t open_read_limit; // for prefetch command, otherwise 0
     double open_start;       // start position for prefetch command, or MP_NOPTS_VALUE
