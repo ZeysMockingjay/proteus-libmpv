@@ -137,6 +137,9 @@ void mp_get_src_dst_rects(struct mp_log *log, struct mp_vo_opts *opts,
     int src_dw, src_dh;
 
     mp_image_params_get_dsize(video, &src_dw, &src_dh);
+    // vo_libmpv can get here before there is a video
+    src_dw = MPMAX(src_dw, 1);
+    src_dh = MPMAX(src_dh, 1);
     window_w = MPMAX(1, window_w);
     window_h = MPMAX(1, window_h);
 
