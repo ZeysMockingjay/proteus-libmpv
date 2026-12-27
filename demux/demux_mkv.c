@@ -1076,6 +1076,33 @@ static void add_block_position(demuxer_t *demuxer, struct mkv_track *track,
     track->last_index_entry = mkv_d->num_indexes - 1;
 }
 
+static void add_cues(demuxer_t *demuxer, struct ebml_cues *cues)
+{
+    mkv_demuxer_t *mkv_d = demuxer->priv;
+
+    // Discard incremental index.
+    mkv_d->num_indexes = 0;
+    mkv_d->index_has_durations = false;
+
+    for (int i = 0; i < cues->n_cue_point; i++) {
+        struct ebml_cue_point *cuepoint = &cues->cue_point[i];
+        uint64_t time = cuepoint->cue_time;
+        for (int c = 0; c < cuepoint->n_cue_track_positions; c++) {
+            struct ebml_cue_track_positions *trackpos =
+                &cuepoint->cue_track_positions[c];
+            uint64_t pos = mkv_d->segment_start + trackpos->cue_cluster_position;
+            cue_index_add(demuxer, trackpos->cue_track, pos,
+                          time, trackpos->cue_duration);
+            mkv_d->index_has_durations |= trackpos->n_cue_duration > 0;
+            MP_TRACE(demuxer, "|+ found cue point for track %"PRIu64": "
+                     "timecode %"PRIu64", filepos: %"PRIu64" "
+                     "offset %"PRIu64", duration %"PRIu64"\n",
+                     trackpos->cue_track, time, pos,
+                     trackpos->cue_relative_position, trackpos->cue_duration);
+        }
+    }
+}
+
 static int demux_mkv_read_cues(demuxer_t *demuxer)
 {
     mkv_demuxer_t *mkv_d = (mkv_demuxer_t *) demuxer->priv;
@@ -1105,27 +1132,7 @@ static int demux_mkv_read_cues(demuxer_t *demuxer)
     if (cues.n_cue_point <= 3) // probably too sparse and will just break seeking
         goto done;
 
-    // Discard incremental index.
-    mkv_d->num_indexes = 0;
-    mkv_d->index_has_durations = false;
-
-    for (int i = 0; i < cues.n_cue_point; i++) {
-        struct ebml_cue_point *cuepoint = &cues.cue_point[i];
-        uint64_t time = cuepoint->cue_time;
-        for (int c = 0; c < cuepoint->n_cue_track_positions; c++) {
-            struct ebml_cue_track_positions *trackpos =
-                &cuepoint->cue_track_positions[c];
-            uint64_t pos = mkv_d->segment_start + trackpos->cue_cluster_position;
-            cue_index_add(demuxer, trackpos->cue_track, pos,
-                          time, trackpos->cue_duration);
-            mkv_d->index_has_durations |= trackpos->n_cue_duration > 0;
-            MP_TRACE(demuxer, "|+ found cue point for track %"PRIu64": "
-                     "timecode %"PRIu64", filepos: %"PRIu64" "
-                     "offset %"PRIu64", duration %"PRIu64"\n",
-                     trackpos->cue_track, time, pos,
-                     trackpos->cue_relative_position, trackpos->cue_duration);
-        }
-    }
+    add_cues(demuxer, &cues);
 
     // Do not attempt to create index on the fly.
     mkv_d->index_complete = true;
@@ -1532,6 +1539,45 @@ static void read_deferred_cues(demuxer_t *demuxer)
         if (elem->id == MATROSKA_ID_CUES)
             read_deferred_element(demuxer, elem);
     }
+}
+
+// Find cues which were not read yet. *len is the space until the next element.
+static struct header_elem *find_deferred_cues(demuxer_t *demuxer, int64_t *len)
+{
+    mkv_demuxer_t *mkv_d = demuxer->priv;
+
+    if (mkv_d->index_complete || demuxer->opts->index_mode != 1)
+        return NULL;
+
+    struct header_elem *cues = NULL;
+    for (int n = 0; n < mkv_d->num_headers; n++) {
+        if (mkv_d->headers[n].id == MATROSKA_ID_CUES && !mkv_d->headers[n].parsed)
+            cues = &mkv_d->headers[n];
+    }
+    if (!cues)
+        return NULL;
+
+    int64_t end = stream_get_size(demuxer->stream);
+    if (mkv_d->segment_end > 0)
+        end = MPMIN(end, mkv_d->segment_end);
+    for (int n = 0; n < mkv_d->num_headers; n++) {
+        if (mkv_d->headers[n].pos > cues->pos)
+            end = MPMIN(end, mkv_d->headers[n].pos);
+    }
+    *len = end - cues->pos;
+    return cues;
+}
+
+// Load the cues in the background, so that the first seek doesn't have to.
+static void demux_mkv_buffered(struct demuxer *demuxer)
+{
+    int64_t len;
+    struct header_elem *cues = find_deferred_cues(demuxer, &len);
+    if (!cues || !demuxer->stream->is_network)
+        return;
+    struct stream_fetch_range range = {cues->pos, len};
+    if (stream_control(demuxer->stream, STREAM_CTRL_FETCH_RANGE, &range) == STREAM_OK)
+        MP_VERBOSE(demuxer, "Loading the cues in the background.\n");
 }
 
 static void add_coverart(struct demuxer *demuxer)
@@ -3784,6 +3830,7 @@ const demuxer_desc_t demuxer_desc_matroska = {
     .read_packet = demux_mkv_read_packet,
     .close = mkv_free,
     .seek = demux_mkv_seek,
+    .buffered = demux_mkv_buffered,
     .load_timeline = build_ordered_chapter_timeline,
 };
 

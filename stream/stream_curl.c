@@ -158,9 +158,12 @@ struct curl_ctx {
 
 // How much of the end of a file is fetched with the second connection.
 #define SIDE_SIZE (64 * 1024)
+// Limit for STREAM_CTRL_FETCH_RANGE.
+#define SIDE_MAX_SIZE (16 << 20)
 
 // The second connection (--curl-second-connection). While a file is opened, it
-// fetches the end, where many containers keep their index. Afterwards, libcurl
+// fetches the end, where many containers keep their index. Later, it fetches the
+// parts that the demuxer asks for with STREAM_CTRL_FETCH_RANGE. In between, libcurl
 // keeps the connection open, and the next seek can use it right away. Seeking
 // gives up the connection that was used before, so a new one is made in the
 // background after each seek.
@@ -174,8 +177,11 @@ struct side {
     bool refused;   // the server didn't like it, don't try again
 
     // Protected by priv.mtx.
-    char *buf;      // last SIDE_SIZE bytes of the file
+    char *buf;      // the part that is fetched
+    size_t size;    // its size, 0 if there is none
+    int64_t start;  // its position in the file, -1 for the end of the file
     size_t len;     // number of bytes received
+    struct stream_fetch_range next; // replaces the part once the connection is free
     int64_t total;  // file size according to the reply
     bool done;
     bool failed;    // buf can't be used
@@ -230,6 +236,7 @@ struct priv {
     size_t max_back;
     int64_t read_pos;    // position of head in the file
     bool paused;         // write callback paused due to a full buffer
+    bool left;           // the request was given up, continue at read_pos + count
     bool stream_eof;     // producer has delivered all data
     bool stream_error;   // unrecoverable error
     atomic_bool aborted; // canceled by user (mp_cancel)
@@ -244,6 +251,7 @@ enum cmd_kind {
     CMD_SEEK,
     CMD_UNPAUSE,
     CMD_WARM_UP,
+    CMD_FETCH,
     CMD_EXIT,
 };
 
@@ -258,6 +266,7 @@ struct cmd {
 static void start_request(struct priv *p);
 static void on_done(struct priv *p, CURLcode code);
 static void side_start(struct priv *p, bool warming);
+static void side_fetch(struct priv *p);
 static void side_stop(struct priv *p);
 static void side_done(struct priv *p, CURLcode code);
 
@@ -273,6 +282,22 @@ static void run_cmd(void *arg)
         break;
     case CMD_WARM_UP:
         side_start(c->p, true);
+        break;
+    case CMD_FETCH:
+        mp_mutex_lock(&c->p->mtx);
+        bool leave = c->p->side.next.urgent && !c->p->side.refused && c->p->active;
+        if (leave) {
+            // Don't share the bandwidth with data that is probably not needed.
+            c->p->paused = false;
+            c->p->left = true;
+            mp_cond_broadcast(&c->p->cond);
+        }
+        mp_mutex_unlock(&c->p->mtx);
+        if (leave) {
+            curl_multi_remove_handle(ctx->multi, c->p->curl);
+            c->p->active = false;
+        }
+        side_fetch(c->p);
         break;
     case CMD_REMOVE:
         side_stop(c->p);
@@ -303,6 +328,7 @@ static void run_cmd(void *arg)
             c->p->read_pos = c->pos;
         }
         c->p->paused = false;
+        c->p->left = false;
         c->p->stream_eof = false;
         c->p->stream_error = false;
         mp_cond_broadcast(&c->p->cond);
@@ -777,13 +803,15 @@ static size_t side_header_callback(char *buffer, size_t size, size_t nitems,
 
     int64_t start, end, total;
     parse_content_range(p->side.curl, &start, &end, &total);
-    if (total < SIDE_SIZE || end != total - 1 || start != total - SIDE_SIZE)
-        return CURL_WRITEFUNC_ERROR;
 
     mp_mutex_lock(&p->mtx);
-    p->side.total = total;
+    int64_t want = p->side.start >= 0 ? p->side.start : total - (int64_t)p->side.size;
+    int64_t want_end = want + p->side.size;
+    bool ok = want >= 0 && total >= want_end && start == want && end == want_end - 1;
+    if (ok)
+        p->side.total = total;
     mp_mutex_unlock(&p->mtx);
-    return bytes;
+    return ok ? bytes : CURL_WRITEFUNC_ERROR;
 }
 
 static size_t side_write_callback(char *ptr, size_t size, size_t nmemb, void *userdata)
@@ -795,7 +823,7 @@ static size_t side_write_callback(char *ptr, size_t size, size_t nmemb, void *us
         return bytes <= CURL_MAX_WRITE_SIZE ? bytes : CURL_WRITEFUNC_ERROR;
 
     mp_mutex_lock(&p->mtx);
-    bool ok = p->side.total > 0 && bytes <= SIDE_SIZE - p->side.len;
+    bool ok = p->side.total > 0 && bytes <= p->side.size - p->side.len;
     if (ok) {
         memcpy(p->side.buf + p->side.len, ptr, bytes);
         p->side.len += bytes;
@@ -821,8 +849,15 @@ static void side_start(struct priv *p, bool warming)
             return;
     }
 
-    char range[32];
-    snprintf(range, sizeof(range), warming ? "0-0" : "-%d", SIDE_SIZE);
+    char range[64];
+    if (warming) {
+        snprintf(range, sizeof(range), "0-0");
+    } else if (side->start < 0) {
+        snprintf(range, sizeof(range), "-%zu", side->size);
+    } else {
+        snprintf(range, sizeof(range), "%" PRId64 "-%" PRId64, side->start,
+                 side->start + (int64_t)side->size - 1);
+    }
     side->warming = warming;
     if (curl_easy_setopt(side->curl, CURLOPT_RANGE, range) == CURLE_OK &&
         curl_multi_add_handle(p->ctx->multi, side->curl) == CURLM_OK)
@@ -834,11 +869,40 @@ static void side_start(struct priv *p, bool warming)
     }
 }
 
+// Fetch side.next, if the connection is free. Otherwise, side_done() does it.
+static void side_fetch(struct priv *p)
+{
+    struct side *side = &p->side;
+    if (side->active)
+        return;
+
+    mp_mutex_lock(&p->mtx);
+    bool ok = side->next.len && !side->refused;
+    if (ok) {
+        side->start = side->next.pos;
+        side->size = side->next.len;
+        side->len = 0;
+        side->total = 0;
+        side->done = side->failed = false;
+        talloc_free(side->buf);
+        side->buf = talloc_size(p, side->size);
+    }
+    side->next = (struct stream_fetch_range){0};
+    mp_cond_broadcast(&p->cond);
+    mp_mutex_unlock(&p->mtx);
+
+    if (ok)
+        side_start(p, false);
+}
+
 static void side_stop(struct priv *p)
 {
     if (p->side.active)
         curl_multi_remove_handle(p->ctx->multi, p->side.curl);
     p->side.active = false;
+    mp_mutex_lock(&p->mtx);
+    p->side.next = (struct stream_fetch_range){0};
+    mp_mutex_unlock(&p->mtx);
 }
 
 static void side_done(struct priv *p, CURLcode code)
@@ -846,23 +910,38 @@ static void side_done(struct priv *p, CURLcode code)
     struct side *side = &p->side;
     MP_TRACE(p, "second connection: %s\n", curl_easy_strerror(code));
     side->refused = code != CURLE_OK;
-    if (side->warming)
-        return;
-    mp_mutex_lock(&p->mtx);
-    side->done = true;
-    side->failed = code != CURLE_OK || side->len != SIDE_SIZE;
-    mp_cond_broadcast(&p->cond);
-    mp_mutex_unlock(&p->mtx);
+    if (!side->warming) {
+        mp_mutex_lock(&p->mtx);
+        side->done = true;
+        side->failed = code != CURLE_OK || side->len != side->size;
+        mp_cond_broadcast(&p->cond);
+        mp_mutex_unlock(&p->mtx);
+    }
+    side_fetch(p);
 }
 
-// Whether the end of the file at pos is there already, or will be soon.
+// Position of side.buf in the file. Must be called with p->mtx held.
+static int64_t side_pos(struct priv *p)
+{
+    return p->side.start >= 0 ? p->side.start : p->content_size - (int64_t)p->side.size;
+}
+
+// Whether the data at pos is there already, or being loaded.
 // Must be called with p->mtx held.
 static bool side_has(struct priv *p, int64_t pos)
 {
     struct side *side = &p->side;
-    return side->curl && !side->failed && p->content_size >= SIDE_SIZE &&
+    return side->size && !side->failed && p->content_size >= 0 &&
            (!side->total || side->total == p->content_size) &&
-           pos >= p->content_size - SIDE_SIZE && pos < p->content_size;
+           side_pos(p) >= 0 && pos >= side_pos(p) &&
+           pos < side_pos(p) + (int64_t)side->size;
+}
+
+// Whether it is going to be loaded next. Must be called with p->mtx held.
+static bool side_will_have(struct priv *p, int64_t pos)
+{
+    struct stream_fetch_range *next = &p->side.next;
+    return pos >= next->pos && pos < next->pos + next->len;
 }
 
 // The formats which often have an index at the end.
@@ -890,7 +969,9 @@ static bool side_is_useful(bstr url)
 static void side_init(struct priv *p)
 {
     struct side *side = &p->side;
-    side->buf = talloc_size(p, SIDE_SIZE);
+    side->start = -1;
+    side->size = SIDE_SIZE;
+    side->buf = talloc_size(p, side->size);
     side->curl = curl_easy_duphandle(p->curl);
     CURL *c = side->curl;
     if (c && (curl_easy_setopt(c, CURLOPT_PRIVATE, p) != CURLE_OK ||
@@ -902,6 +983,8 @@ static void side_init(struct priv *p)
         curl_easy_cleanup(c);
         side->curl = NULL;
     }
+    if (!side->curl)
+        side->size = 0;
 }
 
 // Request handling
@@ -1281,12 +1364,13 @@ static int side_read(struct priv *p, void *buffer, int max_len)
     if (side->pos >= p->content_size)
         return 0;
     while (1) {
-        size_t offset = side->pos - (p->content_size - SIDE_SIZE);
         if (atomic_load_explicit(&p->aborted, memory_order_relaxed))
             return 0;
-        if (!side_has(p, side->pos))
+        bool has = side_has(p, side->pos);
+        if (!has && !side_will_have(p, side->pos))
             return -1;
-        if (side->len > offset) {
+        size_t offset = side->pos - side_pos(p);
+        if (has && side->len > offset) {
             size_t copy = MPMIN((size_t)max_len, side->len - offset);
             memcpy(buffer, side->buf + offset, copy);
             side->pos += copy;
@@ -1299,6 +1383,8 @@ static int side_read(struct priv *p, void *buffer, int max_len)
             side->len == before)
         {
             MP_VERBOSE(p, "second connection: no answer\n");
+            side->failed = true;
+            side->next = (struct stream_fetch_range){0};
             return -1;
         }
     }
@@ -1319,7 +1405,6 @@ static int curl_fill_buffer(struct stream *s, void *buffer, int max_len)
             mp_mutex_unlock(&p->mtx);
             return res;
         }
-        p->side.failed = true;
         mp_mutex_unlock(&p->mtx);
         curl_seek(s, pos);
         mp_mutex_lock(&p->mtx);
@@ -1328,6 +1413,14 @@ static int curl_fill_buffer(struct stream *s, void *buffer, int max_len)
     while (p->count == 0 && !p->stream_eof && !p->stream_error &&
            !atomic_load_explicit(&p->aborted, memory_order_relaxed))
     {
+        if (p->left) {
+            // Continue where the request was given up for something else.
+            int64_t pos = p->read_pos;
+            mp_mutex_unlock(&p->mtx);
+            cmd_sync(p, CMD_SEEK, pos, true);
+            mp_mutex_lock(&p->mtx);
+            continue;
+        }
         mp_cond_wait(&p->cond, &p->mtx);
     }
 
@@ -1359,7 +1452,13 @@ static int curl_seek(struct stream *s, int64_t pos)
         return 0;
 
     mp_mutex_lock(&p->mtx);
-    p->side.reading = side_has(p, pos);
+    bool was_reading = p->side.reading;
+    p->side.reading = side_has(p, pos) || side_will_have(p, pos);
+    if (was_reading && !p->side.reading && p->side.done && p->side.start >= 0) {
+        // Requested parts are read once.
+        TA_FREEP(&p->side.buf);
+        p->side.size = 0;
+    }
     p->side.pos = pos;
     bool done = p->side.reading || seek_in_buffer(p, pos);
     bool unpause = done && want_unpause(p);
@@ -1393,6 +1492,22 @@ static int curl_control(struct stream *s, int cmd, void *arg)
             break;
         *(struct mp_tags **)arg = tags;
         return STREAM_OK;
+    }
+    case STREAM_CTRL_FETCH_RANGE: {
+        struct stream_fetch_range *range = arg;
+        int64_t last = range->pos + range->len - 1;
+        mp_mutex_lock(&p->mtx);
+        bool has = (side_has(p, range->pos) && side_has(p, last)) ||
+                   (range->pos >= p->read_pos && last < p->read_pos + (int64_t)p->count);
+        bool ok = p->side.curl && !p->side.failed && !p->side.reading && p->seekable &&
+                  range->pos >= 0 && range->len > 0 && range->len <= SIDE_MAX_SIZE &&
+                  last < p->content_size;
+        if (ok && !has)
+            p->side.next = *range;
+        mp_mutex_unlock(&p->mtx);
+        if (ok && !has)
+            cmd_async(p, CMD_FETCH);
+        return ok || has ? STREAM_OK : STREAM_ERROR;
     }
     }
     return STREAM_UNSUPPORTED;

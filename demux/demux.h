@@ -153,6 +153,9 @@ typedef struct demuxer_desc {
     void (*close)(struct demuxer *demuxer);
     void (*seek)(struct demuxer *demuxer, double rel_seek_secs, int flags);
     void (*switched_tracks)(struct demuxer *demuxer);
+    // Called once, as soon as enough packets are buffered for the next seconds.
+    // The demuxer can prepare for later seeks then. Should not block.
+    void (*buffered)(struct demuxer *demuxer);
     // See timeline.c
     void (*load_timeline)(struct timeline *tl);
 } demuxer_desc_t;

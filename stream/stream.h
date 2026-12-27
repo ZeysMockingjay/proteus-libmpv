@@ -108,6 +108,11 @@ enum stream_ctrl {
     STREAM_CTRL_NAV_DRAIN_ACK,       // flush done, release the held EOF
     STREAM_CTRL_GET_STREAMS,         // struct stream_streams_req*
     STREAM_CTRL_GET_SEGMENTS,        // struct stream_segments_req*
+
+    // Load a part of the stream in the background, so that a later seek there and
+    // back again costs nothing. Returns immediately. The stream may forget the part
+    // that was requested before. Only a hint, reading works in any case.
+    STREAM_CTRL_FETCH_RANGE,         // struct stream_fetch_range*
 };
 
 // Fetch the still image that a disc (DVD-Audio ASVS) associates with the given
@@ -264,6 +269,12 @@ struct stream_seek_req {
     double target;      // in: absolute playback time
     int flags;          // in: SEEK_* flags (demux.h)
     double skip_until;  // out: drop audio until this time (MP_NOPTS_VALUE otherwise)
+};
+
+struct stream_fetch_range {
+    int64_t pos;
+    int64_t len;
+    bool urgent;    // the next read is there, and the next seek goes elsewhere
 };
 
 // for STREAM_CTRL_AVSEEK

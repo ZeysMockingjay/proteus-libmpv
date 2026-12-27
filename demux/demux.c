@@ -209,6 +209,7 @@ struct demux_internal {
     double hyst_secs;           // stop reading till there's hyst_secs remaining
     size_t hyst_bytes;          // stop reading till there's hyst_bytes remaining
     bool hyst_active;
+    bool buffered;              // demuxer_desc.buffered was called
     bool nav_active;            // disc navigation (DVD/BD menus) is active
     bool nav_pump;              // one-shot request to force a single read
     size_t max_bytes;
@@ -2319,6 +2320,25 @@ static bool lazy_stream_needs_wait(struct demux_stream *ds)
             in->demux_ts <= ds->force_read_until);
 }
 
+// Whether playback could go on for some seconds without new packets. If full is
+// set, there won't be more than what is buffered now.
+static bool is_buffered(struct demux_internal *in, bool full)
+{
+    bool any = false;
+    for (int n = 0; n < in->num_streams; n++) {
+        struct demux_stream *ds = in->streams[n]->ds;
+        if (!ds->eager)
+            continue;
+        any = true;
+        if (ds->eof || full)
+            continue;
+        if (ds->queue->last_ts == MP_NOPTS_VALUE || ds->base_ts == MP_NOPTS_VALUE ||
+            ds->queue->last_ts - ds->base_ts < 3)
+            return false;
+    }
+    return any;
+}
+
 // Returns true if there was "progress" (lock was released temporarily).
 static bool read_packet(struct demux_internal *in)
 {
@@ -2372,6 +2392,19 @@ static bool read_packet(struct demux_internal *in)
 
     MP_TRACE(in, "bytes=%zd, read_more=%d prefetch_more=%d, refresh_more=%d\n",
              (size_t)total_fw_bytes, read_more, prefetch_more, refresh_more);
+
+    if (!in->buffered && !in->back_demuxing && in->d_thread->desc->buffered &&
+        !read_more && !refresh_more &&
+        is_buffered(in, total_fw_bytes >= in->max_bytes || !prefetch_more))
+    {
+        in->buffered = true;
+        in->reading = true;
+        mp_mutex_unlock(&in->lock);
+        in->d_thread->desc->buffered(in->d_thread);
+        mp_mutex_lock(&in->lock);
+        return true;
+    }
+
     if (total_fw_bytes >= in->max_bytes) {
         // if we hit the limit just by prefetching, simply stop prefetching
         if (!read_more) {
