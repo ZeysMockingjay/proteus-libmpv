@@ -1372,10 +1372,6 @@ static void finish_pass_fbo(struct gl_video *p, const struct ra_fbo *fbo,
     cleanup_binds(p);
 }
 
-// dst_fbo: this will be used for rendering; possibly reallocating the whole
-//          FBO, if the required parameters have changed
-// w, h: required FBO target dimension, and also defines the target rectangle
-//       used for rasterization
 // Return a smaller variant of the FBO format, if a pass has only 1 or 2
 // components (such as subsampled chroma). It has the same precision for each
 // component, and texture reads return the same values for the missing ones.
@@ -1427,6 +1423,10 @@ static void finish_pass_tex_comps(struct gl_video *p, struct ra_tex **dst_tex,
     }
 }
 
+// dst_fbo: this will be used for rendering; possibly reallocating the whole
+//          FBO, if the required parameters have changed
+// w, h: required FBO target dimension, and also defines the target rectangle
+//       used for rasterization
 static void finish_pass_tex(struct gl_video *p, struct ra_tex **dst_tex,
                             int w, int h)
 {
@@ -1727,11 +1727,6 @@ found:
     return img;
 }
 
-// This can be used at any time in the middle of rendering to specify an
-// optional hook point, which if triggered will render out to a new FBO and
-// load the result back into vec4 color. Offsets applied by the hooks are
-// accumulated in tex_trans, and the FBO is dimensioned according
-// to p->texture_w/h
 // Whether a user shader reads or replaces the texture with this name.
 static bool pass_is_hooked(struct gl_video *p, const char *name)
 {
@@ -1752,6 +1747,11 @@ static bool pass_is_hooked(struct gl_video *p, const char *name)
     return false;
 }
 
+// This can be used at any time in the middle of rendering to specify an
+// optional hook point, which if triggered will render out to a new FBO and
+// load the result back into vec4 color. Offsets applied by the hooks are
+// accumulated in tex_trans, and the FBO is dimensioned according
+// to p->texture_w/h
 static void pass_opt_hook_point(struct gl_video *p, const char *name,
                                 struct gl_transform *tex_trans)
 {
@@ -1951,7 +1951,6 @@ static void reinit_scaler(struct gl_video *p, struct scaler *scaler,
     debug_check_gl(p, "after initializing scaler");
 }
 
-// Special helper for sampling from two separated stages
 static void pass_describe_scaler(struct gl_video *p, struct scaler *scaler,
                                  enum plane_type type)
 {
@@ -2007,6 +2006,7 @@ static void pass_sample_separated_x(struct gl_video *p, struct image src,
     pass_sample_separated_gen(p->sc, scaler, 1, 0);
 }
 
+// Special helper for sampling from two separated stages
 static void pass_sample_separated(struct gl_video *p, struct image src,
                                   struct scaler *scaler, int w, int h)
 {
