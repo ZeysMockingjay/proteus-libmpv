@@ -233,6 +233,7 @@ typedef struct lavc_ctx {
     struct mp_image **delay_queue;
     int num_delay_queue;
     int max_delay_queue;
+    int num_returned; // frames since the last flush, up to max_delay_queue + 1
 
     // From VO
     struct vo *vo;
@@ -921,6 +922,7 @@ static void flush_all(struct mp_filter *vd)
     for (int n = 0; n < ctx->num_delay_queue; n++)
         talloc_free(ctx->delay_queue[n]);
     ctx->num_delay_queue = 0;
+    ctx->num_returned = 0;
 
     for (int n = 0; n < ctx->num_sent_packets; n++)
         talloc_free(ctx->sent_packets[n]);
@@ -1377,7 +1379,15 @@ static int receive_frame(struct mp_filter *vd, struct mp_frame *out_frame)
     if (ret == AVERROR(EAGAIN) && ctx->num_requeue_packets)
         return 0; // force retry, so send_queued_packet() gets called
 
-    if (ctx->num_delay_queue <= ctx->max_delay_queue && ret != AVERROR_EOF)
+    // The first frame after a seek should be shown as soon as possible, and the
+    // player waits for the second one to get its duration. Don't hold them back,
+    // and let the queue grow by one with every following frame. (Frames that are
+    // copied back need the queue for the fallback to software decoding.)
+    int delay = ctx->max_delay_queue;
+    if (ctx->use_hwdec && !ctx->hwdec.copying)
+        delay = MPCLAMP(ctx->num_returned - 1, 0, delay);
+
+    if (ctx->num_delay_queue <= delay && ret != AVERROR_EOF)
         return ret;
 
     if (!ctx->num_delay_queue)
@@ -1385,6 +1395,8 @@ static int receive_frame(struct mp_filter *vd, struct mp_frame *out_frame)
 
     struct mp_image *res = ctx->delay_queue[0];
     MP_TARRAY_REMOVE_AT(ctx->delay_queue, ctx->num_delay_queue, 0);
+    if (ctx->num_returned <= ctx->max_delay_queue)
+        ctx->num_returned++;
 
     res = res ? mp_img_swap_to_native(res) : NULL;
     if (!res)
