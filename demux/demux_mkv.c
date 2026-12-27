@@ -2702,6 +2702,139 @@ static int read_mkv_segment_header(demuxer_t *demuxer, int64_t *segment_end)
     return 0;
 }
 
+// Whether the tags say that the track has more than one frame.
+static bool has_many_frames(mkv_track_t *track)
+{
+    // Written by mkvmerge
+    char *frames = mp_tags_get_str(track->stream->tags, "NUMBER_OF_FRAMES");
+    if (frames)
+        return atoll(frames) > 1;
+
+    // Written by libavformat
+    char *duration = mp_tags_get_str(track->stream->tags, "DURATION");
+    int h, m;
+    double s;
+    return duration && track->v_frate > 0 &&
+           sscanf(duration, "%d:%d:%lf", &h, &m, &s) == 3 &&
+           (h * 60.0 + m) * 60 + s > 1.5 / track->v_frate;
+}
+
+// Whether libavcodec has to see the first packet of a H.264 track, because it
+// was made with an old x264 version. data is the first part of the packet.
+static bool needs_first_packet(mkv_track_t *track, bstr data)
+{
+    // avcC
+    uint8_t *extradata = track->private_data;
+    if (track->private_size < 7 || extradata[0] != 1)
+        return true;
+    bool is_444 = extradata[1] == 244 || extradata[1] == 44;
+    int nal_length_size = (extradata[4] & 3) + 1;
+
+    // The version is in a SEI in front of the picture.
+    while (data.len > nal_length_size) {
+        size_t len = 0;
+        for (int n = 0; n < nal_length_size; n++)
+            len = len << 8 | data.start[n];
+        data = bstr_cut(data, nal_length_size);
+        int type = data.start[0] & 0x1F;
+        if (type >= 1 && type <= 5)
+            return false;
+        if (len > data.len)
+            return true;
+        bstr nal = bstr_splice(data, 0, len);
+        int pos = bstr_find0(nal, "x264 - core ");
+        if (pos >= 0) {
+            int build = bstrtoll(bstr_cut(nal, pos + strlen("x264 - core ")), NULL, 10);
+            // The versions for which libavcodec has workarounds.
+            return build < 44 || (is_444 && build < 151);
+        }
+        data = bstr_cut(data, len);
+    }
+    return true;
+}
+
+// Do the same as the other probe functions, but without reading complete frames.
+// With slow connections, this makes a big difference if playback doesn't start
+// at the beginning. Returns false if that isn't possible.
+static bool probe_first_bytes(struct demuxer *demuxer)
+{
+    mkv_demuxer_t *mkv_d = demuxer->priv;
+
+    if (!demuxer->stream->is_network || mkv_d->opts->probe_duration)
+        return false;
+
+    mkv_track_t *video = NULL;
+    for (int n = 0; n < mkv_d->num_tracks; n++) {
+        mkv_track_t *track = mkv_d->tracks[n];
+        if (!track->stream || track->stream->type != STREAM_VIDEO)
+            continue;
+        if (video || track->num_encodings || !track->stream->codec->codec ||
+            (!track->stream->image && !has_many_frames(track)))
+            return false;
+        video = track;
+    }
+    if (!video)
+        return false;
+    bool is_h264 = strcmp(video->stream->codec->codec, "h264") == 0;
+
+    uint8_t buf[16 * 1024];
+    int size = stream_read_peek(demuxer->stream, buf, sizeof(buf));
+    struct stream *s = stream_memory_open(demuxer->global, buf, size);
+    int64_t timecode = -1;
+    bool res = false;
+
+    if (ebml_read_id(s) != MATROSKA_ID_CLUSTER)
+        goto done;
+    ebml_read_length(s);
+
+    while (!res && !s->eof) {
+        uint32_t id = ebml_read_id(s);
+        if (id == MATROSKA_ID_TIMECODE) {
+            uint64_t num;
+            if (!ebml_read_uint(s, &num) || num > INT64_MAX / mkv_d->tc_scale - INT16_MAX)
+                break;
+            timecode = num * mkv_d->tc_scale;
+            continue;
+        }
+
+        uint64_t len = ebml_read_length(s);
+        if (id == EBML_ID_INVALID || len == EBML_UINT_INVALID || !len)
+            break;
+        if (id == MATROSKA_ID_BLOCKGROUP)
+            continue;
+        int64_t end = stream_tell(s) + MPMIN(len, size);
+        if (id == MATROSKA_ID_SIMPLEBLOCK || id == MATROSKA_ID_BLOCK) {
+            uint64_t num = ebml_read_length(s);
+            bool found = false;
+            for (int n = 0; n < mkv_d->num_tracks; n++)
+                found |= mkv_d->tracks[n]->tnum == num;
+            stream_read_char(s);
+            stream_read_char(s);
+            int flags = stream_read_char(s);
+            if (timecode < 0 || flags < 0)
+                break;
+            if (found && !is_h264) {
+                res = true;
+            } else if (found && num == video->tnum) {
+                bstr data = {buf + stream_tell(s), MPMIN(end, size) - stream_tell(s)};
+                res = !(flags & 0x06) && !needs_first_packet(video, data);
+                break;
+            }
+        }
+        if (end >= size || !stream_seek(s, end))
+            break;
+    }
+
+    if (res && mkv_d->opts->probe_start_time)
+        demuxer->start_time = timecode / 1e9;
+    if (res && demuxer->start_time)
+        MP_VERBOSE(demuxer, "Start PTS: %f\n", demuxer->start_time);
+
+done:
+    free_stream(s);
+    return res;
+}
+
 static int demux_mkv_open(demuxer_t *demuxer, enum demux_check check)
 {
     stream_t *s = demuxer->stream;
@@ -2818,11 +2951,13 @@ static int demux_mkv_open(demuxer_t *demuxer, enum demux_check check)
     add_coverart(demuxer);
     process_tags(demuxer);
 
-    probe_first_timestamp(demuxer);
-    if (mkv_d->opts->probe_duration)
-        probe_last_timestamp(demuxer, start_pos);
-    probe_x264_garbage(demuxer);
-    probe_if_image(demuxer);
+    if (!probe_first_bytes(demuxer)) {
+        probe_first_timestamp(demuxer);
+        if (mkv_d->opts->probe_duration)
+            probe_last_timestamp(demuxer, start_pos);
+        probe_x264_garbage(demuxer);
+        probe_if_image(demuxer);
+    }
 
     return 0;
 }

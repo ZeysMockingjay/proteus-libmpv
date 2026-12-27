@@ -2009,6 +2009,15 @@ static void play_current_file(struct MPContext *mpctx)
     }
 
     process_hooks(mpctx, "on_loaded");
+
+    // The first seek follows soon. Until then, don't load data from the start of
+    // the file. On slow connections, the seek would have to wait for it.
+    bool block_reading = opts->play_start.type != REL_TIME_NONE &&
+                         mpctx->demuxer->is_network && mpctx->demuxer->seekable &&
+                         !mpctx->demuxer->fully_read && !opts->demuxer_cache_wait;
+    if (block_reading)
+        demux_block_reading(mpctx->demuxer, true);
+
     for (int t = 0; t < STREAM_TYPE_COUNT; t++) {
         for (int n = 0; n < mpctx->num_tracks; n++) {
             struct track *track = mpctx->tracks[n];
@@ -2105,6 +2114,8 @@ static void play_current_file(struct MPContext *mpctx)
         queue_seek(mpctx, MPSEEK_ABSOLUTE, play_start_pts, MPSEEK_DEFAULT, 0);
         execute_queued_seek(mpctx);
     }
+    if (block_reading)
+        demux_block_reading(mpctx->demuxer, false);
 
     update_internal_pause_state(mpctx);
 
