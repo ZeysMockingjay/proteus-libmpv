@@ -863,8 +863,8 @@ Program Behavior
 
 ``--idle=<no|yes|once>``
     Makes mpv wait idly instead of quitting when there is no file to play.
-    Mostly useful in input mode, where mpv can be controlled through input
-    commands. (Default: ``no``)
+    Default: ``no``. In pseudo-gui mode (see PSEUDO GUI MODE), this defaults to
+    ``yes``.
 
     ``once`` will only idle at start and let the player close once the
     first playlist has finished playing back.
@@ -1962,7 +1962,7 @@ Video
     This can speed up video upload, and may help with large resolutions or
     slow hardware. This works only with the following VOs:
 
-        - ``gpu``: requires at least OpenGL 4.4 or Vulkan.
+        - ``gpu-next``, ``gpu``: requires at least OpenGL 4.4 or Vulkan.
         - ``libmpv``: The libmpv render API has optional support.
 
     The ``auto`` option will try to guess whether DR can improve performance
@@ -3447,8 +3447,8 @@ Window
     ignored and does nothing if ``--fs-screen`` is explicitly set.
 
 ``--keep-open=<yes|no|always>``
-    Do not terminate when playing or seeking beyond the end of the file, and
-    there is no next file to be played (and ``--loop`` is not used).
+    Do not unload the current file when playing or seeking beyond the end of the
+    file, and there is no next file to be played (and ``--loop`` is not used).
     Instead, pause the player. When trying to seek beyond end of the file, the
     player will attempt to seek to the last frame.
 
@@ -3457,10 +3457,10 @@ Window
 
     The following arguments can be given:
 
-    :no:        If the current file ends, go to the next file or terminate.
-                (Default.)
-    :yes:       Don't terminate if the current file is the last playlist entry.
-                Equivalent to ``--keep-open`` without arguments.
+    :no:        If the current file ends, go to the next file or unload the
+                current file. (Default.)
+    :yes:       Don't unload file if the current file is the last playlist
+                entry. Equivalent to ``--keep-open`` without arguments.
     :always:    Like ``yes``, but also applies to files before the last playlist
                 entry. This means playback will never automatically advance to
                 the next file.
@@ -3473,6 +3473,9 @@ Window
 
         Also, if errors or unusual circumstances happen, the player can quit
         anyway.
+
+        Whether the player enters idle mode or quits when the current file is
+        unloaded is controlled by ``--idle``.
 
     ``yes`` doesn't pause if there is a next file in the playlist, or the
     playlist is looped. Approximately, this will pause when the player would
@@ -5432,7 +5435,7 @@ libavfilter, within the system audio API resampler, or any other places).
 
 ``--audio-resample-filter-size=<length>``
     Length of the filter with respect to the lower sampling rate. (default:
-    16)
+    32)
 
 ``--audio-resample-phase-shift=<count>``
     Log2 of the number of polyphase entries. (..., 10->1024, 11->2048,
@@ -5443,7 +5446,7 @@ libavfilter, within the system audio API resampler, or any other places).
 
 ``--audio-resample-linear=<yes|no>``
     If set then filters will be linearly interpolated between polyphase
-    entries. (default: no)
+    entries. (default: yes)
 
 ``--audio-normalize-downmix=<yes|no>``
     Enable/disable normalization if surround audio is downmixed to stereo
@@ -5561,6 +5564,20 @@ Terminal
     width characters will not be treated correctly.
 
     Default: ``[-+-]``.
+
+``--term-show-tracks=<all|selected|none>``
+    Control which tracks are printed on the terminal (default: all).
+
+    :all:       print all available tracks
+    :selected:  print only selected tracks
+    :none:      do not print any tracks
+
+``--term-show-editions=<all|selected|none>``
+    Control which editions are printed on the terminal (default: all).
+
+    :all:       print all available editions
+    :selected:  print only the active edition
+    :none:      do not print any edition listings
 
 ``--term-playing-msg=<string>``
     Print out a string after starting playback. The string is expanded for
@@ -6249,7 +6266,7 @@ them.
     The slope of the sigmoid curve used for ``--sigmoid-upscaling``, must be a
     float between 1.0 and 20.0. Defaults to 6.5 if not specified.
 
-``--interpolation``
+``--interpolation=<no|yes|motion>``
     Reduce stuttering caused by mismatches in the video fps and display refresh
     rate (also known as judder).
 
@@ -6259,6 +6276,10 @@ them.
     This essentially attempts to interpolate the missing frames by convoluting
     the video along the temporal axis. The filter used can be controlled using
     the ``--tscale`` setting.
+
+    With ``motion``, the missing frames are interpolated along the motion
+    estimated between two video frames instead. Where that is not possible, it
+    falls back to ``yes``. (``--vo=gpu-next`` only)
 
     Enabling this at runtime may require setting ``--hwdec-extra-frames``, as
     the hardware decoder's surface pool is sized at decoder initialization.
@@ -6299,6 +6320,73 @@ them.
     the cost of slightly higher latency in response to such changes. Defaults
     to on. (Only affects ``--vo=gpu-next``, note that ``--vo=gpu`` always
     invalidates interpolated frames)
+
+``--motion-algo=<gather|visualize>``
+    The algorithm used by ``--interpolation=motion`` (default: gather).
+
+    gather
+        Gather every pixel from both frames along the motion vectors estimated
+        at its position.
+    visualize
+        Show the motion estimation as selected by ``--motion-visualize``. For
+        debugging.
+
+``--motion-visualize=<flow|quality|occlusion>``
+    What ``--motion-algo=visualize`` shows (default: flow).
+
+    flow
+        The direction and length of the motion vectors, as colors.
+    quality
+        The quality of the motion estimation, averaged over each region of the
+        picture.
+    occlusion
+        Where the motion vectors are of low quality, the forward ones in
+        magenta and the backward ones in cyan.
+
+``--motion-strength=<-1..1>``
+    How readily the estimated motion is trusted (default: 0). Where the
+    quality of the estimation is too low for this value, the frames are
+    blended instead. ``1`` always interpolates along the motion, ``-1`` always
+    blends.
+
+``--motion-trace-steps=<0..16>``
+    How many steps the ``gather`` algorithm follows the motion vectors from
+    one position to the next (default: 3). This finds fast moving small
+    objects and costs performance. ``0`` disables it, odd numbers are
+    recommended.
+
+``--motion-block-size-coarse=<2..64>``
+    Side length in pixels of the blocks that the motion search of
+    ``--interpolation=motion`` works on (default: 8). Has to be even. Smaller
+    blocks follow finer detail and are slower.
+
+``--motion-block-size-fine=<1..64>``
+    Side length in pixels of the squares that the motion vectors are refined
+    to after the search (default: 1). The size that is used may be coarser,
+    and is never above ``--motion-block-size-coarse``.
+
+``--motion-pyramid-levels=<auto|1..16>``
+    Number of resolutions the motion is searched at, each half the size of
+    the one before, starting with the full one (default: auto). ``auto``
+    derives it from the size of the video and ``--motion-block-size-coarse``.
+
+``--motion-search-radius-coarse=<0..32>``, ``--motion-search-radius-fine=<0..32>``
+    Search radius of the motion search in pixels, at the smallest resolution
+    (default: 4) and at all the others (default: 1). With a single resolution
+    only the fine radius is used.
+
+``--motion-inpaint-threshold=<0..1>``
+    Motion vectors whose quality is below this value are blended with those of
+    higher quality around them (default: 0.35). ``0`` disables this.
+
+``--motion-scale=<0.5..1>``
+    Scale of the resolution the motion is estimated at (default: 1). Lower
+    values are faster and less accurate.
+
+``--motion-quality-radius=<0..1>``
+    Radius over which the quality of the motion estimation is averaged, as a
+    fraction of the video height (default: 0.0625). ``0`` disables the
+    averaging, ``1`` reduces it to a single quality for the whole picture.
 
 ``--opengl-pbo``
     Enable use of PBOs. On some drivers this can be faster, especially if the
@@ -7156,6 +7244,16 @@ them.
 
     macOS and cocoa-cb only.
 
+``--cocoa-cb-renderer=<renderer>``
+    This sets the renderer used by libmpv when using cocoa-cb.
+
+    ``<renderer>`` can be one of the following:
+
+    :gpu:       The renderer of the gpu video output.
+    :gpu-next:  The renderer of the gpu-next video output (default).
+
+    macOS and cocoa-cb only.
+
 ``--macos-title-bar-appearance=<appearance>``
     Sets the appearance of the title bar (default: auto). Not all combinations
     of appearances and ``--macos-title-bar-material`` materials make sense or
@@ -7201,14 +7299,6 @@ them.
     :contentBackground:     The standard macOS content background material.
     :underWindowBackground: The standard macOS under window background material.
     :underPageBackground:   The standard macOS under page background material.
-                            (deprecated in macOS 10.14+)
-    :dark:                  The standard macOS dark material.
-                            (deprecated in macOS 10.14+)
-    :light:                 The standard macOS light material.
-    :mediumLight:           The standard macOS mediumLight material.
-                            (deprecated in macOS 10.14+)
-    :ultraDark:             The standard macOS ultraDark material.
-                            (deprecated in macOS 10.14+)
 
 ``--macos-title-bar-color=<color>``
     Sets the color of the title bar (default: completely transparent). Is
@@ -7466,7 +7556,9 @@ them.
     ``--target-*`` options override the metadata in both modes.
 
     .. note::
-        The ICC profile always takes precedence over any metadata.
+        The display ICC profile always takes precedence over any metadata.
+        An ICC profile embedded in the file takes the place of its color tags
+        (see ``--use-embedded-icc-profile``).
 
     .. note::
         It is highly recommended to use ``--target-colorspace-hint=<auto|yes>``
@@ -7742,7 +7834,8 @@ them.
 
     ``auto`` behaves like ``both``, with possible platform-specific adjustments
     to ensure a consistent appearance. Depending on the platform, the sRGB EOTF
-    used by the system compositor may differ.
+    used by the system compositor may differ. With a display ICC profile that
+    has the piecewise sRGB curve, sRGB input is linearized with that curve too.
 
     The default is ``auto``. (Only for ``--vo=gpu-next``)
 
@@ -8043,15 +8136,27 @@ them.
     (``--vo=gpu-next`` only)
 
 ``--use-embedded-icc-profile``
-    Load the embedded ICC profile contained in media files such as PNG images.
-    (Default: yes). Note that this option only works when also using a display
-    ICC profile (``--icc-profile`` or ``--icc-profile-auto``), and also
-    requires LittleCMS 2 support.
+    Use the ICC profile embedded in media files such as PNG images as their
+    colorspace, in place of the color tags (Default: yes). Requires LittleCMS 2
+    support.
+
+    With ``--vo=gpu``, this only works when also using a display ICC profile
+    (``--icc-profile`` or ``--icc-profile-auto``).
 
 ``--icc-profile=<file>``
     Load an ICC profile and use it to transform video RGB to screen output.
     Needs LittleCMS 2 support compiled in. This option overrides the
     ``--target-prim``, ``--target-trc`` and ``--icc-profile-auto`` options.
+
+    .. note::
+        With a display ICC profile (this option or ``--icc-profile-auto``) the
+        output is in the colorspace of the display. A system that color manages
+        the window converts it again, from the colorspace of the window (see
+        ``--target-colorspace-hint``). The colors are only right if that is the
+        colorspace of the display, which mpv cannot ensure on every platform.
+        Don't mix display ICC profiles with system color management, unless you
+        know what you are doing and ensure that swapchain colorspace matches the
+        display profile.
 
 ``--icc-profile-auto``
     Automatically select the ICC display profile currently specified by the
@@ -8109,7 +8214,7 @@ them.
     the case, setting this option might help. This only affects BT.1886
     content. The default of ``no`` means to use the profile values. The special
     value ``inf`` causes the BT.1886 curve to be treated as a pure power gamma
-    2.4 function.
+    2.4 function. (Only for ``--vo=gpu``)
 
 ``--icc-use-luma``
     Use ICC profile luminance value. (Only for ``--vo=gpu-next``)
@@ -8355,8 +8460,12 @@ Video Sync
                         mode, because the player doesn't have to assume anything
                         about how the display behaves. The disadvantage is that
                         it can lead to occasional frame drops or repeats. If
-                        audio is disabled, this uses the system clock. This is
-                        the default mode.
+                        audio is disabled, this uses the system clock. With
+                        presentation feedback, a frame is presented half a
+                        vsync before the vsync nearest its time on a display
+                        with a fixed refresh rate, and at its exact time on a
+                        display that refreshes when a frame is presented (VRR).
+                        This is the default mode.
     :display-resample:  Resample audio to match the video. This mode will also
                         try to adjust audio speed to compensate for other drift.
                         (This means it will play the audio at a different speed
@@ -8692,12 +8801,14 @@ Miscellaneous
 
 ``--metadata-codepage=<codepage>``
     Codepage for various input metadata (default: ``auto``). This affects how
-    file tags, chapter titles, etc. are interpreted. In most cases, this merely
-    evaluates to UTF-8 as non-UTF-8 codepages are obscure.
+    file tags, chapter titles, archive entry names, etc. are interpreted. In
+    most cases, this merely evaluates to UTF-8 as non-UTF-8 codepages are
+    obscure.
 
     See ``--sub-codepage`` option on how codepages are specified and further
     details regarding autodetection and codepage conversion. (The underlying
-    code is the same.)
+    code is the same.) Archive entry names that are valid UTF-8 are never
+    recoded, even with a ``+`` prefix.
 
     Conversion is not applied to metadata that is updated at runtime.
 
@@ -8764,7 +8875,7 @@ Miscellaneous
 
     Registers mpv as a media player on Windows. This includes adding registry
     entries to associate mpv with media files and protocols, as well as enabling
-    autoplay handlers for Blu-ray, DVD, and CD-Audio.
+    autoplay handlers for Blu-ray, DVD, DVD-Audio, and CD-Audio.
 
     Note that the registration is done in-place, so the current mpv.exe path will
     be used. If you move mpv after registering it, you can re-run this command to
@@ -8777,7 +8888,8 @@ Miscellaneous
 
     The list of the file extensions to register, can be controlled with the
     ``--video-exts``, ``--audio-exts``, ``--image-exts``, ``--playlist-exts``
-    and ``--archive-exts`` options.
+    and ``--archive-exts`` options. Disc images (``.iso``) and the ``.ifo``
+    and ``.bdmv`` files of DVD and Blu-ray folders are registered as well.
 
     By default, mpv will be registered for the current user. To register it for
     all users, run mpv as an administrator with this option. However, this is
