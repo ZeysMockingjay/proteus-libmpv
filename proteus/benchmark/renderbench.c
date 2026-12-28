@@ -14,6 +14,7 @@
 //     --hash N      print a fingerprint of each of the first N pictures instead of measuring
 //     --advanced    use MPV_RENDER_PARAM_ADVANCED_CONTROL (allows direct rendering)
 //     --noblock     don't let mpv_render_context_render() wait for the time of the frame
+//     --renderer X  gpu or gpu-next (default: what mpv takes by itself)
 //     --refresh N   draw at most N times a second, like a screen does (default: no limit)
 #define _GNU_SOURCE
 #include <EGL/egl.h>
@@ -80,6 +81,7 @@ int main(int argc, char **argv)
 {
     double seconds = 6, warmup = 1, refresh = 0, pause_s = 0.7, wait_s = 0.3, skip = 0, ahead = -1, t_last = 0, t_hold = 0;
     int w = 1920, h = 1080, seeks = 0, hashes = 0, advanced = 0, block = 1, fast = 0, a = 1;
+    const char *renderer = NULL;
     for (; a < argc && !strncmp(argv[a], "--", 2); a++) {
         const char *o = argv[a] + 2;
         if (!strcmp(o, "fast")) fast = 1;
@@ -93,6 +95,7 @@ int main(int argc, char **argv)
         else if (!strcmp(o, "wait")) wait_s = atof(argv[++a]);
         else if (!strcmp(o, "skip")) skip = atof(argv[++a]);
         else if (!strcmp(o, "refresh")) refresh = atof(argv[++a]);
+        else if (!strcmp(o, "renderer")) renderer = argv[++a];
         else if (!strcmp(o, "size")) sscanf(argv[++a], "%dx%d", &w, &h);
         else if (!strcmp(o, "seeks")) seeks = atoi(argv[++a]);
         else if (!strcmp(o, "hash")) hashes = atoi(argv[++a]);
@@ -171,6 +174,8 @@ int main(int argc, char **argv)
         {MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &gl},
         {MPV_RENDER_PARAM_DRM_DISPLAY_V2, &drm},
         {MPV_RENDER_PARAM_ADVANCED_CONTROL, &advanced},
+        // mpv before 2.7 doesn't know it and would refuse to start
+        {renderer ? 23 /* MPV_RENDER_PARAM_RENDERER */ : 0, (void *)renderer},
         {0}};
     mpv_render_context *rc;
     double t1 = now();
