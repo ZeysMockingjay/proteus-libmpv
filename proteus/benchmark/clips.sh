@@ -29,5 +29,8 @@ make() { # name size pixels codec-options...
 make film-h264.mkv 1920x1080 "" 5 -c:v libx264 -preset fast -profile:v high -b:v 15M
 make film-hevc10.mkv 1920x1080 10le 5 -c:v libx265 -preset fast -b:v 10M -x265-params log-level=error
 make film-4k-hevc8.mkv 3840x2160 "" 5 -c:v libx265 -preset superfast -b:v 25M -x265-params log-level=error
+# The one with 10 bit colours as HDR10. The colours are not meant to be beautiful, but need the same work
+[ -f film-hdr.mkv ] || ffmpeg -loglevel error -i film-hevc10.mkv -map 0 -c copy -color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc \
+    -bsf:v hevc_metadata=colour_primaries=9:transfer_characteristics=16:matrix_coefficients=9 film-hdr.mkv
 # The first one 20 times in a row, for jumps in a film that is not completely loaded yet
 [ -f film-long.mkv ] || ffmpeg -loglevel error -stream_loop 19 -i film-h264.mkv -map 0 -c copy film-long.mkv

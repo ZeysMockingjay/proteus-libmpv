@@ -2,7 +2,7 @@
 # Compares two builds of libmpv in turns, so that both get the same conditions.
 #   run.sh <prefix of mpv> <prefix of this version> <folder with the films> [rounds]
 # A prefix is what "meson install" filled: it contains include/ and lib/libmpv.so.
-# Adds one line for each measurement to results.jsonl. One round takes about 70 seconds.
+# Adds one line for each measurement to results.jsonl. One round takes about 85 seconds.
 set -e
 OLD=$1; NEW=$2; FILMS=$3; ROUNDS=${4:-5}
 cd "$(dirname "$0")"
@@ -27,13 +27,14 @@ far() { # test options...
 }
 
 RESULTS=/dev/null
-for film in film-h264 film-hevc10 film-4k-hevc8; do both - --seconds 0.5 "$FILMS/$film.mkv" hwdec=auto; done
+for film in film-h264 film-hevc10 film-hdr film-4k-hevc8; do both - --seconds 0.5 "$FILMS/$film.mkv" hwdec=auto; done
 RESULTS=results.jsonl
 rm -f "$RESULTS"
 for round in $(seq "$ROUNDS"); do
     echo "round $round of $ROUNDS"
     both 1080p --seconds 4 "$FILMS/film-h264.mkv" hwdec=vaapi
     both 1080p-10bit --seconds 4 "$FILMS/film-hevc10.mkv" hwdec=no
+    both hdr --seconds 4 "$FILMS/film-hdr.mkv" hwdec=no
     both 4k --seconds 4 "$FILMS/film-4k-hevc8.mkv" hwdec=vaapi
     both seek --seeks 10 "$FILMS/film-h264.mkv" hwdec=vaapi hr-seek=no
     both seek-10bit --seeks 10 "$FILMS/film-hevc10.mkv" hwdec=no hr-seek=no

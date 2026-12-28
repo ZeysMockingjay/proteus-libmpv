@@ -23,7 +23,7 @@ CARDS = (
     ('far', 'first_ms', 'First picture from a distant server', 'faster', lambda v: f'{v:.0f} ms'),
 )
 ROWS = [(test, key, f'{what}, {film}', show)
-        for test, film in (('1080p', '1080p H.264'), ('1080p-10bit', '1080p HEVC, 10 bit'), ('4k', '4K HEVC'))
+        for test, film in (('1080p', '1080p H.264'), ('1080p-10bit', '1080p HEVC, 10 bit'), ('hdr', '1080p HDR'), ('4k', '4K HEVC'))
         for key, what, show in (
             ('first_ms', 'First picture', lambda v: f'{v:.0f} ms'),
             ('gpu_ms', 'Graphics chip for each picture', lambda v: f'{v:.1f} ms'),

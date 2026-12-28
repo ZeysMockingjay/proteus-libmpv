@@ -64,11 +64,11 @@ The small differences come from one rounding step that is gone. The larger ones 
 
 ## Lost frames
 
-With PipeWire, the position of the sound only moves once per cycle, which can be 43 ms. mpv 0.42 times the video with it. The frames wait for the next cycle, and one is dropped whenever that adds up to a whole frame: every 1.8 seconds with 23.976 fps and cycles of 2048 samples. This version adds the time since the last cycle. In 20 seconds of a film in Proteus, 6 to 10 frames were lost before, and none now.
+With PipeWire, the position of the sound only moves once per cycle, which can be 43 ms. mpv 0.42 times the video with it. The frames wait for the next cycle, and one is dropped whenever that adds up to a whole frame: every 1.8 seconds with 23.976 fps and cycles of 2048 samples. This version adds the time since the last cycle. In tests of 13 to 21 seconds in Proteus, 4 to 10 frames were lost before, and none now.
 
 ## Stability
 
-- All 45 tests of mpv pass, one of them is new. They also pass with the address and undefined behaviour sanitizers.
+- All 43 tests of mpv pass, one of them is new. The previous version also passed them with the address and undefined behaviour sanitizers.
 - `libmpv-lifetime`, the test that loads, starts, stops and unloads libmpv, crashed in 4 of 48 runs with mpv 0.42, and in 0 of 176 runs with this version.
 - Playing and jumping with the address, undefined behaviour and thread sanitizers finds nothing in libmpv. It did find one harmless mistake in mpv 0.42, which is fixed here.
 - Films from servers that hang, close the connection, allow only one, or don't know how to start in the middle show exactly the same pictures as from the disk.
