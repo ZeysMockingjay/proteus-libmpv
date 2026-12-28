@@ -44,6 +44,28 @@ Measured in December on a ThinkPad X260 (Core i7-6500U, HD Graphics 520) with Me
 
 The small differences come from one rounding step that is gone. The larger ones for 4K come from the simpler way to scale the colours, which are shown smaller than they are stored anyway. Set `cscale=lanczos` to get mpv's way back.
 
+## Are the colours right?
+
+[`colour.py`](colour.py) makes films with 576 fields of known colours, and compares what is drawn with the exact values. The numbers are steps of 255, on average over all fields:
+
+| Film | mpv 0.42 (`gpu`) | mpv's newest renderer (`gpu-next`) | Proteus libmpv |
+|---|---|---|---|
+| 8 bit, HD | 0.33 | 0.09 | **0.11** |
+| 10 bit, HD | 0.33 | 0.04 | **0.11** |
+| DVD (SMPTE 170M) | 5.49 | 1.35 | **0.13** |
+| Dolby Vision, profile 5 | 74 | reference | **0.5** |
+
+- **HD:** half floats round down, which tints greys a little. 16 bit integers don't.
+- **DVD:** mpv 0.42 shows these colours as if they were those of HD. Now they are converted if the film says what it uses. If it doesn't, mpv only guesses from the size, and nothing is changed.
+- **Dolby Vision:** profile 5 has no picture that other players could show, and turned out green and purple. [`dolbyvision.c`](dolbyvision.c) makes such a film. 90 % of its fields are within 0.2 of libplacebo's result, before tone mapping. Films with an HDR10 base (profile 7 and 8) use that, as before.
+- **HDR:** the brightest spot of each picture is now measured in a small pass of its own, before the picture is drawn. That takes the graphics chip from 22 to 10 ms for each picture in 1080p, and the first picture of a new scene already has the right brightness. The result differs by 0.1 to 0.3 of 255 on average.
+
+`gpu-next` needs 1.4 to 2 times as long for the same films on this laptop. It can still be chosen with `MPV_RENDER_PARAM_RENDERER`.
+
+## Lost frames
+
+With PipeWire, the position of the sound only moves once per cycle, which can be 43 ms. mpv 0.42 times the video with it. The frames wait for the next cycle, and one is dropped whenever that adds up to a whole frame: every 1.8 seconds with 23.976 fps and cycles of 2048 samples. This version adds the time since the last cycle. In 20 seconds of a film in Proteus, 6 to 10 frames were lost before, and none now.
+
 ## Stability
 
 - All 45 tests of mpv pass, one of them is new. They also pass with the address and undefined behaviour sanitizers.
