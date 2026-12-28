@@ -5,7 +5,7 @@
 # Proteus libmpv
 
 **The engine of [Proteus](https://github.com/ZeysMockingjay/Proteus): mpv for apps, tuned.**<br />
-Films start and jump much sooner, and the graphics chip has less to do.
+Films start and jump much sooner, the graphics chip has less to do, and the colours are right.
 
 <sub>Based on <a href="https://github.com/mpv-player/mpv">mpv</a> 0.42 by the mpv developers</sub>
 
@@ -15,7 +15,7 @@ Films start and jump much sooner, and the graphics chip has less to do.
 
 <br />
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="../proteus/page/comparison-dark.svg" /><img src="../proteus/page/comparison-light.svg" alt="Compared with mpv 0.42: the first picture of a film appears after 56 instead of 164 milliseconds, and after 399 instead of 781 if the film is on a distant server. A jump takes 17 instead of 21 milliseconds, and 105 instead of 204 on a distant server. For each picture, the graphics chip works 6.2 instead of 7.2 milliseconds with a 1080p film, and 12.4 instead of 23.7 milliseconds with a 4K film." width="1000" /></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="../proteus/page/comparison-dark.svg" /><img src="../proteus/page/comparison-light.svg" alt="Compared with mpv 0.42: the first picture of a film appears after 56 instead of 164 milliseconds, and after 405 instead of 785 if the film is on a distant server. A jump takes 16 instead of 23 milliseconds, and 110 instead of 210 on a distant server. For each picture, the graphics chip works 6.6 instead of 9.2 milliseconds with a 1080p film, and 13.8 instead of 26.7 milliseconds with a 4K film." width="1000" /></picture>
 
 <sub>Measured on a laptop from 2016 (Core i7-6500U, HD Graphics 520), with the second connection for the distant server. [All numbers, and how to repeat the test](../proteus/benchmark/README.md)</sub>
 
@@ -56,13 +56,23 @@ It was made for [Proteus](https://github.com/ZeysMockingjay/Proteus), a clean, g
 - The new option `curl-second-connection=yes` opens a second connection to the server. It fetches the index while the first one already loads the beginning, and is ready for the next jump. It is off by default, because a few servers only allow one connection.
 - A part of what was just played stays in memory, so jumping back a little needs no new request.
 
+**Better pictures**
+
+- No lost frames with PipeWire. The position of the sound only moved in steps of up to 43 ms, and mpv times the video with it, so a frame was dropped every two seconds. Now the time since the last step is added. [More about that](../proteus/benchmark/README.md#lost-frames)
+- Greys and dark colours are not rounded down any more, so the average error is a third of what it was.
+- DVDs that say which colours they use are shown with those, and not as if they were HD.
+- Dolby Vision films without an HDR10 base (profile 5) have the right colours. Before, they were green and purple.
+- HDR films take less than half of the graphics chip's time: their brightest spot is found in a small step of its own.
+
+[How the colours were checked](../proteus/benchmark/README.md#are-the-colours-right)
+
 **More stable**
 
 - Fixed a crash when an app closes libmpv and unloads it right away. A script could still be running at that moment.
 - Fixed a wrong calculation and an access from two threads at once, both found with the sanitizers of the compiler.
 - Fixes from newer versions of mpv: no stalls when the graphics chip is still busy with a picture, and less copying for compressed MKV tracks.
 
-**What stays the same:** decoding takes as long as before, because that is the job of ffmpeg. The picture differs by at most 1 of 255 brightness steps in almost every pixel. [More about that](../proteus/benchmark/README.md#is-the-picture-the-same)
+**What stays the same:** decoding takes as long as before, because that is the job of ffmpeg. The picture of a usual HD film differs by at most 1 of 255 brightness steps in almost every pixel. [More about that](../proteus/benchmark/README.md#is-the-picture-the-same)
 
 ## Use it
 
@@ -74,7 +84,7 @@ ninja -C build
 sudo ninja -C build install
 ```
 
-You need the same tools and libraries as for mpv. They are listed in [its README](../README.md#compilation).
+For Windows, [`proteus/windows.sh`](../proteus/windows.sh) builds a `libmpv-2.dll` with Deckard's ffmpeg. You need the same tools and libraries as for mpv. They are listed in [its README](../README.md#compilation).
 
 ### Prepare a film
 
