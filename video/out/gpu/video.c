@@ -3213,13 +3213,14 @@ static void pass_colormanage(struct gl_video *p, struct pl_color_space src,
         // this as the default output color space.
         dst.primaries = PL_COLOR_PRIM_BT_709;
 
-        if (src.primaries == PL_COLOR_PRIM_BT_601_525 ||
-            src.primaries == PL_COLOR_PRIM_BT_601_625)
+        if ((src.primaries == PL_COLOR_PRIM_BT_601_525 ||
+             src.primaries == PL_COLOR_PRIM_BT_601_625) &&
+            p->image_params.primaries_orig == PL_COLOR_PRIM_UNKNOWN)
         {
             // Since we auto-pick BT.601 and BT.709 based on the dimensions,
             // combined with the fact that they're very similar to begin with,
             // and to avoid confusing the average user, just don't adapt BT.601
-            // content automatically at all.
+            // content automatically unless the video says that it is.
             dst.primaries = src.primaries;
         }
     }

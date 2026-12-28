@@ -725,6 +725,9 @@ static void fix_image_params(struct priv *p,
     }
 
     pl_color_space_merge(&m.color, &c->color);
+    // Renderers want to know whether this was said or guessed.
+    if (m.primaries_orig == PL_COLOR_PRIM_UNKNOWN)
+        m.primaries_orig = m.color.primaries;
     pl_color_repr_merge(&m.repr, &c->repr);
 
     if (m.chroma_location == PL_CHROMA_UNKNOWN)
