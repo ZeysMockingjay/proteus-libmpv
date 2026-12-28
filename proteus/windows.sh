@@ -78,13 +78,16 @@ cmake_library uchardet -DBUILD_BINARY=OFF
 endgroup
 
 group "libmpv"
+# meson runs small test programs with wine, which needs a home that belongs to this user
+WINEPREFIX=$(mktemp -d)/wine
+export WINEPREFIX WINEDEBUG=-all
 meson setup build --cross-file /cross.meson --buildtype=release --prefer-static \
     --default-library=shared \
     -Dc_link_args="$FF_LIBS -L$FFBUILD_PREFIX/lib -liconv" \
     -Dcpp_link_args="$FF_LIBS -L$FFBUILD_PREFIX/lib -liconv" \
     -Dgpl=true -Dlibmpv=true -Dcplayer=false -Dtests=false -Dbuild-date=false \
     -Dlua=luajit -D{d3d11,d3d-hwaccel,gl,gl-dxinterop,gl-win32,iconv,lcms2,libarchive,libcurl}=enabled \
-    -D{rubberband,uchardet,wasapi}=enabled \
+    -D{rubberband,shaderc,spirv-cross,uchardet,vulkan,wasapi,zimg}=enabled \
     -D{javascript,win32-smtc}=disabled \
     || { tail -80 build/meson-logs/meson-log.txt; exit 1; }
 meson compile -C build
