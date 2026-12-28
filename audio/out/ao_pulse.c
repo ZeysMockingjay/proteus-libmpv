@@ -30,6 +30,7 @@
 #include "audio/format.h"
 #include "common/msg.h"
 #include "options/m_option.h"
+#include "osdep/timer.h"
 #include "ao.h"
 #include "internal.h"
 
@@ -52,6 +53,11 @@ struct priv {
     int retval;
     bool playing;
     bool underrun_signalled;
+
+    // For add_elapsed(): how far the position was ahead of the clock at most, in
+    // the current and in the previous window. ahead_since == 0 means unknown.
+    int64_t ahead[2];
+    int64_t ahead_since;
 
     bool have_sink_map;
     pa_channel_map sink_map;
@@ -595,6 +601,7 @@ static void reset(struct ao *ao)
     struct priv *priv = ao->priv;
     pa_threaded_mainloop_lock(priv->mainloop);
     priv->playing = false;
+    priv->ahead_since = 0;
     priv->retval = 0;
     if (!waitop(priv, pa_stream_flush(priv->stream, success_cb, ao)) ||
         !priv->retval)
@@ -605,6 +612,38 @@ static bool set_pause(struct ao *ao, bool paused)
 {
     cork(ao, paused);
     return true;
+}
+
+// Longest time between two updates of the position by the server
+#define MAX_CYCLE_US 100000
+// Long enough to catch the start of a cycle even if frames and cycles are about
+// equally long (23.976 fps and 2048 samples at 48 kHz: every 1.8 seconds)
+#define AHEAD_WINDOW_US 3000000
+
+// The server only knows the position as of its last cycle. With PipeWire, that
+// can be 40 ms ago. Timing video with this makes frames wait for the next cycle,
+// and drops one whenever that adds up to a whole frame. What was played since
+// has to be added: position and clock run at the same speed, so the best guess
+// is the report that was the furthest ahead of the clock, i.e. the freshest one.
+static int64_t add_elapsed(struct priv *p, int64_t pos)
+{
+    int64_t now = MP_TIME_NS_TO_US(mp_time_ns());
+    int64_t ahead = pos - now;
+    int64_t best = MPMAX(p->ahead[0], p->ahead[1]);
+
+    // First report, or the playback was interrupted.
+    if (!p->ahead_since || best - ahead > MAX_CYCLE_US) {
+        p->ahead_since = now;
+        p->ahead[0] = p->ahead[1] = best = ahead;
+    }
+    // Forget old reports, because the clocks slowly drift apart.
+    if (now - p->ahead_since > AHEAD_WINDOW_US) {
+        p->ahead_since = now;
+        p->ahead[1] = p->ahead[0];
+        p->ahead[0] = ahead;
+    }
+    p->ahead[0] = MPMAX(p->ahead[0], ahead);
+    return now + MPMAX(p->ahead[0], p->ahead[1]);
 }
 
 static double get_delay_hackfixed(struct ao *ao)
@@ -654,6 +693,12 @@ static double get_delay_hackfixed(struct ao *ao)
         sink_latency -= pa_bytes_to_usec(ti->since_underrun, ss);
     if (sink_latency > 0)
         latency += sink_latency;
+    if (ti->playing && !pa_stream_is_corked(priv->stream)) {
+        int64_t written = pa_bytes_to_usec(ti->write_index, ss);
+        latency = written - add_elapsed(priv, written - latency);
+    } else {
+        priv->ahead_since = 0;
+    }
     if (latency < 0)
         latency = 0;
     return latency / 1e6;
