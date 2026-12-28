@@ -167,6 +167,9 @@ struct gl_video {
 
     struct ra_tex *dither_texture;
 
+    bool use_dovi;                  // decode Dolby Vision, see pass_decode_dovi()
+    struct ra_tex *dovi_texture;    // its parameters
+
     struct mp_image_params real_image_params;   // configured format
     struct mp_image_params image_params;        // texture format (mind hwdec case)
     struct mp_image_params target_params;       // target format
@@ -214,6 +217,8 @@ struct gl_video {
     int idx_hook_textures;
 
     struct ra_buf *hdr_peak_ssbo;
+    uint64_t hdr_peak_id;       // the last frame that was measured
+    bool hdr_peak_unneeded;     // the display is bright enough for the video
     struct surface surfaces[SURFACES_MAX];
 
     // user pass descriptions and textures
@@ -1061,7 +1066,16 @@ static void init_video(struct gl_video *p)
     }
     p->color_swizzle[4] = '\0';
 
-    mp_image_params_restore_dovi_mapping(&p->image_params);
+    // Most Dolby Vision videos are ordinary HDR or SDR videos too, and look right
+    // without their extra data. Others (profile 5) don't say how they could be
+    // shown otherwise, and would become green and purple.
+    p->use_dovi = p->image_params.repr.sys == PL_COLOR_SYSTEM_DOLBYVISION &&
+                  (p->image_params.sys_orig == PL_COLOR_SYSTEM_UNKNOWN ||
+                   p->image_params.transfer_orig == PL_COLOR_TRC_UNKNOWN) &&
+                  p->ra->glsl_version >= 130 &&
+                  ra_find_named_format(p->ra, "rgba32f");
+    if (!p->use_dovi)
+        mp_image_params_restore_dovi_mapping(&p->image_params);
     mp_image_params_guess_csp(&p->image_params);
 
     av_lfg_init(&p->lfg, 1);
@@ -1196,6 +1210,8 @@ static void uninit_video(struct gl_video *p)
     // init_video() on uninitialized gl_video.
     p->real_image_params = (struct mp_image_params){0};
     p->image_params = p->real_image_params;
+    p->hdr_peak_id = 0;
+    p->hdr_peak_unneeded = false;
     p->hwdec_active = false;
     p->hwdec_overlay = NULL;
     ra_hwdec_mapper_free(&p->hwdec_mapper);
@@ -1433,12 +1449,17 @@ static const struct ra_format *get_fbo_format(struct gl_video *p, int components
     if (!full || components < 1 || components > 2 || strcmp(full->name, "rgba16f"))
         return full;
 
-    const struct ra_format *fmt =
-        ra_find_named_format(p->ra, components == 1 ? "r16f" : "rg16f");
-    if (!fmt || !fmt->renderable || !fmt->linear_filter ||
-        fmt->storable != full->storable)
-        return full;
-    return fmt;
+    // Whole numbers first: half floats have only 11 bits for the upper half of
+    // the range, and drivers round down when they store them. That tints greys.
+    const char *names[][2] = {{"r16", "rg16"}, {"r16f", "rg16f"}};
+    for (int n = 0; n < MP_ARRAY_SIZE(names); n++) {
+        const struct ra_format *fmt =
+            ra_find_named_format(p->ra, names[n][components - 1]);
+        if (fmt && fmt->renderable && fmt->linear_filter &&
+            fmt->storable == full->storable)
+            return fmt;
+    }
+    return full;
 }
 
 // Like finish_pass_tex(), but only the first "components" have to be stored.
@@ -2690,6 +2711,134 @@ static void pass_read_tex(struct gl_video *p, struct ra_tex *tex)
     copy_image(p, &(int){0}, img);
 }
 
+// For each component: the coefficients of up to 8 pieces, the limits between
+// them, and the weights of the pieces that depend on all components.
+#define DOVI_LIMITS 8
+#define DOVI_WEIGHTS 10
+#define DOVI_WIDTH (DOVI_WEIGHTS + 8 * 6)
+
+static bool upload_dovi(struct gl_video *p, const struct pl_dovi_metadata *dovi)
+{
+    float data[3][DOVI_WIDTH][4] = {0};
+    for (int c = 0; c < 3; c++) {
+        const struct pl_reshape_data *comp = &dovi->comp[c];
+        int pieces = comp->num_pivots - 1;
+        for (int i = 0; i < 8; i++)
+            data[c][DOVI_LIMITS + i / 4][i % 4] = i + 1 < pieces ? comp->pivots[i + 1] : 1e9;
+        if (pieces < 1)
+            data[c][0][1] = 1; // unchanged
+        for (int i = 0; i < pieces; i++) {
+            float *piece = data[c][i];
+            if (comp->method[i] == 0) {
+                memcpy(piece, comp->poly_coeffs[i], sizeof(comp->poly_coeffs[i]));
+                continue;
+            }
+            piece[0] = comp->mmr_constant[i];
+            piece[1] = DOVI_WEIGHTS + i * 6;
+            piece[3] = comp->mmr_order[i];
+            for (int j = 0; j < comp->mmr_order[i]; j++) {
+                float (*weights)[4] = &data[c][DOVI_WEIGHTS + i * 6 + j * 2];
+                memcpy(weights[0], &comp->mmr_coeffs[i][j][0], 3 * sizeof(float));
+                memcpy(weights[1], &comp->mmr_coeffs[i][j][3], 4 * sizeof(float));
+            }
+        }
+    }
+
+    if (!p->dovi_texture) {
+        p->dovi_texture = ra_tex_create(p->ra, &(struct ra_tex_params) {
+            .dimensions = 2,
+            .w = DOVI_WIDTH,
+            .h = 3,
+            .d = 1,
+            .format = ra_find_named_format(p->ra, "rgba32f"),
+            .render_src = true,
+            .host_mutable = true,
+        });
+    }
+    return p->dovi_texture && p->ra->fns->tex_upload(p->ra, &(struct ra_tex_upload_params) {
+        .tex = p->dovi_texture,
+        .invalidate = true,
+        .src = data,
+        .stride = sizeof(data[0]),
+    });
+}
+
+// Dolby Vision to PQ with BT.2020 primaries. The same steps as in libplacebo's
+// pl_shader_dovi_reshape() and pl_shader_decode_color().
+static bool pass_decode_dovi(struct gl_video *p, const struct mp_csp_params *cparams)
+{
+    struct gl_shader_cache *sc = p->sc;
+    struct mp_image *mpi = p->image.mpi;
+    if (!p->use_dovi || !mpi || !mpi->dovi)
+        return false;
+    const struct pl_dovi_metadata *dovi = (void *)mpi->dovi->data;
+    if (!upload_dovi(p, dovi))
+        return false;
+
+    float lo[3], hi[3];
+    for (int c = 0; c < 3; c++) {
+        int num = dovi->comp[c].num_pivots;
+        lo[c] = num ? dovi->comp[c].pivots[0] : 0;
+        hi[c] = num ? dovi->comp[c].pivots[num - 1] : 1;
+    }
+
+    gl_sc_uniform_texture(sc, "dovi", p->dovi_texture);
+    gl_sc_uniform_vec3(sc, "dovi_lo", lo);
+    gl_sc_uniform_vec3(sc, "dovi_hi", hi);
+    GLSLF("// dolby vision\n");
+    // From the normalization of pass_read_video() to the code divided by 2^depth
+    GLSLF("vec3 dv = clamp(color.rgb * vec3(%f), dovi_lo, dovi_hi);\n", 255.0 / 256);
+    GLSL(vec4 dv_mix = vec4(dv.xxy * dv.yzz, dv.x * dv.y * dv.z);)
+    for (int c = 0; c < 3; c++) {
+        GLSLF("{ // component %d\n", c);
+        GLSLF("#define DOVI(x) texelFetch(dovi, ivec2(x, %d), 0)\n", c);
+        GLSLF("float s = dv[%d];\n", c);
+        GLSLF("float n = dot(vec4(greaterThanEqual(vec4(s), DOVI(%d))), vec4(1.0))\n"
+              "        + dot(vec4(greaterThanEqual(vec4(s), DOVI(%d))), vec4(1.0));\n",
+              DOVI_LIMITS, DOVI_LIMITS + 1);
+        GLSL(vec4 piece = DOVI(int(n));)
+        GLSL(if (piece.w == 0.0) {)
+            GLSL(s = (piece.z * s + piece.y) * s + piece.x;)
+        GLSL(} else {)
+            GLSL(int at = int(piece.y);)
+            GLSL(vec3 a = dv;)
+            GLSL(vec4 b = dv_mix;)
+            GLSL(s = piece.x;)
+            GLSL(for (int i = 0; i < int(piece.w); i++) {)
+                GLSL(s += dot(DOVI(at + 2 * i).xyz, a) + dot(DOVI(at + 2 * i + 1), b);)
+                GLSL(a *= dv;)
+                GLSL(b *= dv_mix;)
+            GLSL(})
+        GLSL(})
+        GLSLF("color[%d] = clamp(s, 0.0, 1.0);\n", c);
+        GLSLF("#undef DOVI\n}\n");
+    }
+
+    struct pl_transform3x3 m = { .mat = dovi->nonlinear };
+    pl_matrix3x3_scale(&m.mat, cparams->contrast);
+    for (int i = 0; i < 3; i++) {
+        m.c[i] = cparams->brightness;
+        for (int j = 0; j < 3; j++)
+            m.c[i] -= m.mat.m[i][j] * dovi->nonlinear_offset[j];
+    }
+    gl_sc_uniform_mat3(sc, "colormatrix", true, &m.mat.m[0][0]);
+    gl_sc_uniform_vec3(sc, "colormatrix_c", m.c);
+    GLSL(color.rgb = mat3(colormatrix) * color.rgb + colormatrix_c;)
+
+    pass_linearize(sc, PL_COLOR_TRC_PQ);
+    // From LMS of Hunt-Pointer-Estevez to BT.2020
+    pl_matrix3x3 rgb = {{
+        { 3.06441879, -2.16597676,  0.10155818},
+        {-0.65612108,  1.78554118, -0.12943749},
+        { 0.01736321, -0.04725154,  1.03004253},
+    }};
+    pl_matrix3x3_mul(&rgb, &dovi->linear);
+    gl_sc_uniform_mat3(sc, "dovi_rgb", true, &rgb.m[0][0]);
+    GLSL(color.rgb = mat3(dovi_rgb) * color.rgb;)
+    pass_delinearize(sc, PL_COLOR_TRC_PQ);
+    return true;
+}
+
 // yuv conversion, and any other conversions before main up/down-scaling
 static void pass_convert_yuv(struct gl_video *p)
 {
@@ -2716,12 +2865,14 @@ static void pass_convert_yuv(struct gl_video *p)
 
     // Conversion to RGB. For RGB itself, this still applies e.g. brightness
     // and contrast controls, or expansion of e.g. LSB-packed 10 bit data.
-    struct pl_transform3x3 m = {0};
-    mp_get_csp_matrix(&cparams, &m);
-    gl_sc_uniform_mat3(sc, "colormatrix", true, &m.mat.m[0][0]);
-    gl_sc_uniform_vec3(sc, "colormatrix_c", m.c);
+    if (!pass_decode_dovi(p, &cparams)) {
+        struct pl_transform3x3 m = {0};
+        mp_get_csp_matrix(&cparams, &m);
+        gl_sc_uniform_mat3(sc, "colormatrix", true, &m.mat.m[0][0]);
+        gl_sc_uniform_vec3(sc, "colormatrix_c", m.c);
 
-    GLSL(color.rgb = mat3(colormatrix) * color.rgb + colormatrix_c;)
+        GLSL(color.rgb = mat3(colormatrix) * color.rgb + colormatrix_c;)
+    }
 
     if (cparams.repr.sys == PL_COLOR_SYSTEM_XYZ)
         pass_delinearize(p->sc, p->image_params.color.transfer);
@@ -2923,6 +3074,81 @@ static void pass_scale_main(struct gl_video *p)
 // rendering)
 // If OSD is true, ignore any changes that may have been made to the video
 // by previous passes (i.e. linear scaling)
+static bool use_hdr_peak_ssbo(struct gl_video *p)
+{
+    if (!p->hdr_peak_ssbo) {
+        struct {
+            float average[2];
+            int32_t frame_sum;
+            uint32_t frame_max;
+            uint32_t counter;
+        } peak_ssbo = {0};
+
+        struct ra_buf_params params = {
+            .type = RA_BUF_TYPE_SHADER_STORAGE,
+            .size = sizeof(peak_ssbo),
+            .initial_data = &peak_ssbo,
+        };
+
+        p->hdr_peak_ssbo = ra_buf_create(p->ra, &params);
+        if (!p->hdr_peak_ssbo) {
+            MP_WARN(p, "Failed to create HDR peak detection SSBO, disabling.\n");
+            p->opts.tone_map.compute_peak = -1;
+            return false;
+        }
+    }
+
+    gl_sc_ssbo(p->sc, "PeakDetect", p->hdr_peak_ssbo,
+        "vec2 average;"
+        "int frame_sum;"
+        "uint frame_max;"
+        "uint counter;"
+    );
+    return true;
+}
+
+// Measure how bright a new frame is, once and before it is drawn. One of 4x4
+// places is enough, and each of these is the average of 2x2 pixels.
+static void pass_detect_peak(struct gl_video *p)
+{
+    struct pl_color_space src = p->image_params.color;
+    if (!src.hdr.max_luma)
+        src.hdr.max_luma = pl_color_transfer_nominal_peak(src.transfer) * MP_REF_WHITE;
+
+    if (p->hdr_peak_id == p->image.id || p->hdr_peak_unneeded || p->dumb_mode ||
+        p->opts.tone_map.compute_peak < 0 || !pl_color_space_is_hdr(&src) ||
+        !(p->ra->caps & RA_CAP_COMPUTE) || !(p->ra->caps & RA_CAP_FRAG_BUF_RW))
+        return;
+
+    struct image img[4];
+    struct gl_transform offsets[4];
+    pass_get_images(p, &p->image, img, offsets);
+    for (int n = 0; n < 4; n++) {
+        if (img[n].tex && img[n].tex->params.format->ctype == RA_CTYPE_UINT)
+            return; // measured while drawing instead
+    }
+    if (!use_hdr_peak_ssbo(p))
+        return;
+
+    int num = 0;
+    for (int n = 0; n < 4; n++) {
+        if (img[n].type != PLANE_NONE && img[n].type != PLANE_ALPHA)
+            copy_image(p, &num, img[n]);
+    }
+    p->components = num;
+    pass_convert_yuv(p);
+
+    struct gl_tone_map_opts opts = p->opts.tone_map;
+    opts.subgroups = p->ra->caps & RA_CAP_SUBGROUPS;
+    pass_measure_peak(p->sc, &src, p->image_params.light, &opts);
+    pass_describe(p, "detect HDR peak");
+    dispatch_compute(p, MPMAX(p->image_params.w / 4, 1),
+                     MPMAX(p->image_params.h / 4, 1),
+                     (struct compute_info) {.block_w = 8, .block_h = 8});
+    p->components = 0;
+    p->hdr_peak_id = p->image.id;
+}
+
 static void pass_colormanage(struct gl_video *p, struct pl_color_space src,
                              enum mp_csp_light src_light,
                              const struct pl_color_space *fbo_csp, int flags, bool osd)
@@ -3054,37 +3280,20 @@ static void pass_colormanage(struct gl_video *p, struct pl_color_space src,
     bool detect_peak = tone_map.compute_peak >= 0 && pl_color_space_is_hdr(&src)
                        && src.hdr.max_luma > dst.hdr.max_luma;
 
-    if (detect_peak && !p->hdr_peak_ssbo) {
-        struct {
-            float average[2];
-            int32_t frame_sum;
-            uint32_t frame_max;
-            uint32_t counter;
-        } peak_ssbo = {0};
-
-        struct ra_buf_params params = {
-            .type = RA_BUF_TYPE_SHADER_STORAGE,
-            .size = sizeof(peak_ssbo),
-            .initial_data = &peak_ssbo,
-        };
-
-        p->hdr_peak_ssbo = ra_buf_create(ra, &params);
-        if (!p->hdr_peak_ssbo) {
-            MP_WARN(p, "Failed to create HDR peak detection SSBO, disabling.\n");
-            tone_map.compute_peak = p->opts.tone_map.compute_peak = -1;
-            detect_peak = false;
-        }
+    if (!osd)
+        p->hdr_peak_unneeded = !detect_peak;
+    if (detect_peak && !use_hdr_peak_ssbo(p)) {
+        tone_map.compute_peak = -1;
+        detect_peak = false;
     }
 
     if (detect_peak) {
-        pass_describe(p, "detect HDR peak");
-        pass_is_compute(p, 8, 8, true); // 8x8 is good for performance
-        gl_sc_ssbo(p->sc, "PeakDetect", p->hdr_peak_ssbo,
-            "vec2 average;"
-            "int frame_sum;"
-            "uint frame_max;"
-            "uint counter;"
-        );
+        tone_map.subgroups = ra->caps & RA_CAP_SUBGROUPS;
+        tone_map.peak_measured = p->hdr_peak_id && p->hdr_peak_id == p->image.id;
+        if (!tone_map.peak_measured) {
+            pass_describe(p, "detect HDR peak");
+            pass_is_compute(p, 8, 8, true); // 8x8 is good for performance
+        }
     } else {
         tone_map.compute_peak = -1;
     }
@@ -3377,6 +3586,7 @@ static bool pass_render_frame(struct gl_video *p, struct mp_image *mpi,
     if (p->dumb_mode)
         return true;
 
+    pass_detect_peak(p);
     pass_read_video(p);
     pass_opt_hook_point(p, "NATIVE", &p->texture_offset);
     pass_convert_yuv(p);
@@ -4376,6 +4586,7 @@ void gl_video_uninit(struct gl_video *p)
     gl_sc_destroy(p->sc);
 
     ra_tex_free(p->ra, &p->lut_3d_texture);
+    ra_tex_free(p->ra, &p->dovi_texture);
     ra_buf_free(p->ra, &p->hdr_peak_ssbo);
 
     timer_pool_destroy(p->upload_timer);

@@ -81,6 +81,8 @@ enum {
     RA_CAP_PARALLEL_COMPUTE  = 1 << 11, // supports parallel compute shaders
     RA_CAP_NUM_GROUPS     = 1 << 12, // supports gl_NumWorkGroups
     RA_CAP_SLOW_DR        = 1 << 13, // direct rendering is assumed to be slow
+    RA_CAP_SUBGROUPS      = 1 << 14, // supports subgroupAdd() etc. in compute shaders
+    RA_CAP_FRAG_BUF_RW    = 1 << 15, // supports RA_VARTYPE_BUF_RW in fragment shaders
 };
 
 enum ra_ctype {

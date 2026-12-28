@@ -608,15 +608,18 @@ static void pass_inverse_ootf(struct gl_shader_cache *sc, enum mp_csp_light ligh
 // under a typical presentation gamma of about 2.0.
 static const float sdr_avg = 0.25;
 
-static void hdr_update_peak(struct gl_shader_cache *sc,
-                            const struct gl_tone_map_opts *opts)
+static void hdr_read_peak(struct gl_shader_cache *sc)
 {
-    // Update the sig_peak/sig_avg from the old SSBO state
+    // Update the sig_peak/sig_avg from the SSBO state
     GLSL(if (average.y > 0.0) {)
     GLSL(    sig_avg  = max(1e-3, average.x);)
     GLSL(    sig_peak = max(1.00, average.y);)
     GLSL(})
+}
 
+static void hdr_update_peak(struct gl_shader_cache *sc,
+                            const struct gl_tone_map_opts *opts)
+{
     // Chosen to avoid overflowing on an 8K buffer
     const float log_min = 1e-3, log_scale = 400.0, sig_scale = 10000.0;
 
@@ -627,8 +630,21 @@ static void hdr_update_peak(struct gl_shader_cache *sc,
     GLSL(wg_sum = 0; wg_max = 0u;)
     GLSL(barrier();)
     GLSLF("float sig_log = log(max(sig_max, %f));\n", log_min);
-    GLSLF("atomicAdd(wg_sum, int(sig_log * %f));\n", log_scale);
-    GLSLF("atomicMax(wg_max, uint(sig_max * %f));\n", sig_scale);
+    if (opts->subgroups) {
+        // The same, but the pixels that are processed together are added up
+        // first. Atomics are slow, and this takes a sixteenth of them or less.
+        gl_sc_enable_extension(sc, "GL_KHR_shader_subgroup_basic");
+        gl_sc_enable_extension(sc, "GL_KHR_shader_subgroup_arithmetic");
+        GLSLF("int sg_sum = subgroupAdd(int(sig_log * %f));\n", log_scale);
+        GLSLF("uint sg_max = subgroupMax(uint(sig_max * %f));\n", sig_scale);
+        GLSL(if (subgroupElect()) {)
+        GLSL(    atomicAdd(wg_sum, sg_sum);)
+        GLSL(    atomicMax(wg_max, sg_max);)
+        GLSL(})
+    } else {
+        GLSLF("atomicAdd(wg_sum, int(sig_log * %f));\n", log_scale);
+        GLSLF("atomicMax(wg_max, uint(sig_max * %f));\n", sig_scale);
+    }
 
     // Have one thread per work group update the global atomics
     GLSL(memoryBarrierShared();)
@@ -700,8 +716,11 @@ static void pass_tone_map(struct gl_shader_cache *sc,
     GLSLF("float sig_peak = %f;\n", src_peak);
     GLSLF("float sig_avg = %f;\n", sdr_avg);
 
-    if (opts->compute_peak >= 0)
-        hdr_update_peak(sc, opts);
+    if (opts->compute_peak >= 0) {
+        hdr_read_peak(sc);
+        if (!opts->peak_measured)
+            hdr_update_peak(sc, opts);
+    }
 
     // Always hard-clip the upper bound of the signal range to avoid functions
     // exploding on inputs greater than 1.0
@@ -842,6 +861,23 @@ static void pass_tone_map(struct gl_shader_cache *sc,
 // will detect the peak instead of relying on metadata. Note that this requires
 // the caller to have already bound the appropriate SSBO and set up the compute
 // shader metadata
+// Measures the brightness of a frame that was converted to RGB but not changed
+// otherwise. In a pass of its own, because the measurement needs neither all
+// pixels nor what else is done to them.
+void pass_measure_peak(struct gl_shader_cache *sc, const struct pl_color_space *src,
+                       enum mp_csp_light src_light,
+                       const struct gl_tone_map_opts *opts)
+{
+    pl_matrix3x3 rgb2xyz = pl_get_rgb2xyz_matrix(pl_raw_primaries_get(src->primaries));
+    gl_sc_uniform_vec3(sc, "src_luma", rgb2xyz.m[1]);
+    pass_linearize(sc, src->transfer);
+    GLSLF("color.rgb *= vec3(%f);\n", pl_color_transfer_nominal_peak(src->transfer));
+    if (src_light != MP_CSP_LIGHT_DISPLAY)
+        pass_ootf(sc, src_light, src->hdr.max_luma / MP_REF_WHITE);
+    GLSL(float sig_max = max(max(color.r, color.g), color.b);)
+    hdr_update_peak(sc, opts);
+}
+
 void pass_color_map(struct gl_shader_cache *sc, bool is_linear,
                     const struct pl_color_space *src, const struct pl_color_space *dst,
                     enum mp_csp_light src_light, enum mp_csp_light dst_light,

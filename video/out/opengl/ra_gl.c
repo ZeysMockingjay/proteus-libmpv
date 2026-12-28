@@ -114,8 +114,29 @@ static int ra_init_gl(struct ra *ra, GL *gl)
     if (gl->BindBufferBase) {
         if (gl->mpgl_caps & MPGL_CAP_UBO)
             ra->caps |= RA_CAP_BUF_RO;
-        if (gl->mpgl_caps & MPGL_CAP_SSBO)
+        if (gl->mpgl_caps & MPGL_CAP_SSBO) {
             ra->caps |= RA_CAP_BUF_RW;
+            // GLES allows drivers to have them in compute shaders only
+            if (ra->glsl_version >= 430 && !ra->glsl_es)
+                ra->caps |= RA_CAP_FRAG_BUF_RW;
+        }
+    }
+
+#ifndef GL_COMPUTE_SHADER_BIT
+#define GL_COMPUTE_SHADER_BIT 0x00000020
+#endif
+#ifndef GL_SUBGROUP_SUPPORTED_STAGES_KHR
+#define GL_SUBGROUP_SUPPORTED_STAGES_KHR 0x9533
+#define GL_SUBGROUP_SUPPORTED_FEATURES_KHR 0x9534
+#define GL_SUBGROUP_FEATURE_ARITHMETIC_BIT_KHR 0x00000004
+#endif
+    if (gl_check_extension(gl->extensions, "GL_KHR_shader_subgroup")) {
+        GLint stages = 0, features = 0;
+        gl->GetIntegerv(GL_SUBGROUP_SUPPORTED_STAGES_KHR, &stages);
+        gl->GetIntegerv(GL_SUBGROUP_SUPPORTED_FEATURES_KHR, &features);
+        if ((stages & GL_COMPUTE_SHADER_BIT) &&
+            (features & GL_SUBGROUP_FEATURE_ARITHMETIC_BIT_KHR))
+            ra->caps |= RA_CAP_SUBGROUPS;
     }
 
     // textureGather is only supported in GLSL 400+ / ES 310+

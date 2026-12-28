@@ -126,6 +126,9 @@ struct gl_tone_map_opts {
     float max_boost;
     bool inverse;
     int compute_peak;
+    // Not options, set by the renderer:
+    bool subgroups;     // the GPU supports them
+    bool peak_measured; // by pass_measure_peak(), so it only has to be read
     float decay_rate;
     float scene_threshold_low;
     float scene_threshold_high;
