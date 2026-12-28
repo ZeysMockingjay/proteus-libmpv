@@ -30,10 +30,15 @@ fetch ffmpeg "$FFMPEG_REPO" "$FFMPEG_COMMIT"
 pushd ffmpeg
 # The image is made for the newest FFmpeg. Leave out what this one doesn't know yet or any more.
 known=$(./configure --help)
+# And what only makes films, or measures and transcribes them. A player has no use for these, and they
+# are large. Everything that reads a format stays: FFmpeg has decoders of its own for all of them.
+makers=" aom kvazaar mp3lame openh264 rav1e svtav1 theora twolame vmaf vvenc x264 x265 xavs2 xvid "
 flags=()
 for flag in $FF_CONFIGURE; do
     name=${flag#--enable-}; name=${name#--disable-}; name=${name%%=*}
-    if [[ $flag == --enable-lib* && $known != *"-$name "* && $known != *"-$name"$'\n'* ]]; then
+    if [[ $makers == *" ${name#lib} "* || $name == whisper ]]; then
+        echo "only for making films: $flag"
+    elif [[ $flag == --enable-lib* && $known != *"-$name "* && $known != *"-$name"$'\n'* ]]; then
         echo "not in this FFmpeg: $flag"
     else
         flags+=("$flag")
@@ -46,7 +51,7 @@ done
             --extra-ldexeflags="$FF_LDEXEFLAGS" \
             --cc="$CC" --cxx="$CXX" --ar="$AR" --ranlib="$RANLIB" --nm="$NM" \
             --enable-static --disable-shared --disable-{doc,programs,debug} \
-            --disable-{librav1e,openal} || { tail -60 ffbuild/config.log; exit 1; }
+            --disable-openal || { tail -60 ffbuild/config.log; exit 1; }
 make -j"$(nproc)"
 make install
 popd
