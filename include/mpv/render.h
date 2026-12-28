@@ -452,13 +452,14 @@ typedef enum mpv_render_param_type {
      * Defined renderers:
      *
      *   MPV_RENDER_RENDERER_GPU_NEXT ("gpu-next"):
-     *      The renderer of the gpu-next video output. (recommended)
+     *      The renderer of the gpu-next video output.
      *   MPV_RENDER_RENDERER_GPU ("gpu"):
      *      The renderer of the gpu video output.
      *
-     * If omitted, "gpu-next" is used if it initializes on the given backend,
-     * and "gpu" otherwise. Applications that depend on the options of one
-     * renderer should select it explicitly.
+     * If omitted, "gpu" is used if it initializes on the given backend, and
+     * "gpu-next" otherwise. (Unlike in mpv itself, because it needs less of the
+     * GPU.) Applications that depend on the options of one renderer should
+     * select it explicitly.
      *
      * Ignored with MPV_RENDER_API_TYPE_SW.
      */

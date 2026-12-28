@@ -116,9 +116,12 @@ struct mpv_render_context {
     struct mp_vo_opts *vo_opts;
 };
 
+// The first one that works is used, unless MPV_RENDER_PARAM_RENDERER asks for a
+// certain one. gpu-next needs up to twice the time of the GPU for the same video,
+// and gpu can do the same here where it matters, including Dolby Vision.
 const struct render_backend_fns *render_backends[] = {
-    &render_backend_gpu_next,
     &render_backend_gpu,
+    &render_backend_gpu_next,
     &render_backend_sw,
     NULL
 };
