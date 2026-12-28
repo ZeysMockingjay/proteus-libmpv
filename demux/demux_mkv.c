@@ -1678,8 +1678,8 @@ static bool read_nearby_cues(demuxer_t *demuxer, int seek_id, int64_t target,
 
     int64_t len;
     struct header_elem *elem = find_deferred_cues(demuxer, &len);
-    if (!elem || !demuxer->stream->is_network || mkv_d->cues_requested ||
-        len < 512 * 1024 || mkv_d->duration <= 0)
+    if (!elem || !demuxer->stream->is_network || len < 384 * 1024 ||
+        mkv_d->duration <= 0)
         return false;
 
     double time = target / 1e9;
@@ -1692,6 +1692,20 @@ static bool read_nearby_cues(demuxer_t *demuxer, int seek_id, int64_t target,
     // Several keyframes should be in the part.
     int64_t size = MPCLAMP(len * (30 + preroll) / mkv_d->duration,
                            128 * 1024, 512 * 1024);
+
+    if (size >= len / 2)
+        return false;
+
+    // If they are being loaded already, and most of them are there, waiting for
+    // the rest is quicker.
+    if (mkv_d->cues_requested) {
+        struct stream_fetch_range range = {elem->pos, len};
+        if (stream_control(demuxer->stream, STREAM_CTRL_GET_FETCH_MISSING,
+                           &range) != STREAM_OK || range.missing < size * 3 / 2)
+            return false;
+        // This gives up what is there. They are requested again after the seek.
+        mkv_d->cues_requested = false;
+    }
 
     for (int tries = 0; tries < 3 && size < len / 2; tries++) {
         double guess = pos0 + (pos1 - pos0) * (time - time0) / MPMAX(time1 - time0, 1e-3);

@@ -113,6 +113,8 @@ enum stream_ctrl {
     // back again costs nothing. Returns immediately. The stream may forget the part
     // that was requested before. Only a hint, reading works in any case.
     STREAM_CTRL_FETCH_RANGE,         // struct stream_fetch_range*
+    // How much of a part that was requested like this is still on its way.
+    STREAM_CTRL_GET_FETCH_MISSING,   // struct stream_fetch_range*
 };
 
 // Fetch the still image that a disc (DVD-Audio ASVS) associates with the given
@@ -275,6 +277,7 @@ struct stream_fetch_range {
     int64_t pos;
     int64_t len;
     bool urgent;    // the next read is there, and the next seek goes elsewhere
+    int64_t missing; // output of STREAM_CTRL_GET_FETCH_MISSING
 };
 
 // for STREAM_CTRL_AVSEEK

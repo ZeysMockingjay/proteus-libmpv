@@ -7,6 +7,7 @@
 //     --wait N      seconds from the first picture to the first jump (default 0.3)
 //     --prefetch N  open the file N seconds earlier, with the prefetch command
 //     --pause N     seconds between two jumps (default 0.7)
+//     --skip N      jump N seconds ahead each time, instead of all over the film
 //     --size WxH    size of the picture that is drawn into (default 1920x1080)
 //     --fast        play as fast as possible instead of in real time
 //     --seeks N     measure N seeks instead of playing
@@ -77,7 +78,7 @@ static void *proc(void *ctx, const char *name) { return (void *)eglGetProcAddres
 
 int main(int argc, char **argv)
 {
-    double seconds = 6, warmup = 1, refresh = 0, pause_s = 0.7, wait_s = 0.3, ahead = -1, t_last = 0, t_hold = 0;
+    double seconds = 6, warmup = 1, refresh = 0, pause_s = 0.7, wait_s = 0.3, skip = 0, ahead = -1, t_last = 0, t_hold = 0;
     int w = 1920, h = 1080, seeks = 0, hashes = 0, advanced = 0, block = 1, fast = 0, a = 1;
     for (; a < argc && !strncmp(argv[a], "--", 2); a++) {
         const char *o = argv[a] + 2;
@@ -90,6 +91,7 @@ int main(int argc, char **argv)
         else if (!strcmp(o, "pause")) pause_s = atof(argv[++a]);
         else if (!strcmp(o, "prefetch")) ahead = atof(argv[++a]);
         else if (!strcmp(o, "wait")) wait_s = atof(argv[++a]);
+        else if (!strcmp(o, "skip")) skip = atof(argv[++a]);
         else if (!strcmp(o, "refresh")) refresh = atof(argv[++a]);
         else if (!strcmp(o, "size")) sscanf(argv[++a], "%dx%d", &w, &h);
         else if (!strcmp(o, "seeks")) seeks = atoi(argv[++a]);
@@ -320,8 +322,8 @@ int main(int argc, char **argv)
                 held = true, t_hold = t;
             } else if (!seeking && held && t - t_hold > 0.15) {
                 char to[32];
-                snprintf(to, sizeof(to), "%.3f", duration * (0.05 + 0.85 * fmod(seek_n * 0.618034 + 0.3, 1)));
-                const char *seek[] = {"seek", to, "absolute", NULL};
+                snprintf(to, sizeof(to), "%.3f", skip ? skip : duration * (0.05 + 0.85 * fmod(seek_n * 0.618034 + 0.3, 1)));
+                const char *seek[] = {"seek", to, skip ? "relative" : "absolute", NULL};
                 seeking = true;
                 t_seek = now();
                 mpv_command_async(mpv, 0, seek);

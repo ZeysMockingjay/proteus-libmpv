@@ -1513,6 +1513,19 @@ static int curl_control(struct stream *s, int cmd, void *arg)
             cmd_async(p, CMD_FETCH);
         return ok || has ? STREAM_OK : STREAM_ERROR;
     }
+    case STREAM_CTRL_GET_FETCH_MISSING: {
+        struct stream_fetch_range *range = arg;
+        mp_mutex_lock(&p->mtx);
+        range->missing = range->len;
+        if (!p->side.next.len && side_has(p, range->pos) &&
+            side_has(p, range->pos + range->len - 1))
+        {
+            int64_t there = side_pos(p) + (int64_t)p->side.len - range->pos;
+            range->missing = MPCLAMP(range->len - there, 0, range->len);
+        }
+        mp_mutex_unlock(&p->mtx);
+        return STREAM_OK;
+    }
     }
     return STREAM_UNSUPPORTED;
 }
