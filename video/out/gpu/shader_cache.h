@@ -23,6 +23,10 @@ void gl_sc_hadd(struct gl_shader_cache *sc, const char *text);
 void gl_sc_haddf(struct gl_shader_cache *sc, const char *textf, ...)
     MP_PRINTF_ATTRIBUTE(2, 3);
 void gl_sc_hadd_bstr(struct gl_shader_cache *sc, struct bstr text);
+// Turn everything that was added with gl_sc_add() so far into a function
+// "vec4 name(args)", which returns the "color" it calculates.
+void gl_sc_make_function(struct gl_shader_cache *sc, const char *name,
+                         const char *args);
 void gl_sc_paddf(struct gl_shader_cache *sc, const char *textf, ...)
     MP_PRINTF_ATTRIBUTE(2, 3);
 

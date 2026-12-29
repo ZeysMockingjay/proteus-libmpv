@@ -218,6 +218,16 @@ void gl_sc_hadd_bstr(struct gl_shader_cache *sc, struct bstr text)
     bstr_xappend(sc, &sc->header_text, text);
 }
 
+void gl_sc_make_function(struct gl_shader_cache *sc, const char *name,
+                         const char *args)
+{
+    gl_sc_haddf(sc, "vec4 %s(%s) {\nvec4 color = vec4(0.0, 0.0, 0.0, 1.0);\n",
+                name, args);
+    gl_sc_hadd_bstr(sc, sc->text);
+    gl_sc_hadd(sc, "return color;\n}\n");
+    sc->text.len = 0;
+}
+
 void gl_sc_paddf(struct gl_shader_cache *sc, const char *textf, ...)
 {
     va_list ap;

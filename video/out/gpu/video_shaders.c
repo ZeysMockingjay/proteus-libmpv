@@ -98,6 +98,45 @@ void pass_sample_separated_gen(struct gl_shader_cache *sc, struct scaler *scaler
     GLSLF("}\n");
 }
 
+// The first (vertical) pass of a separated scaler, with source_color(coords)
+// instead of a texture. "line" is the position in lines of the source, and
+// line_stepN is what one line means for texcoordN.
+void pass_sample_separated_source(struct gl_shader_cache *sc, struct scaler *scaler,
+                                  int num_coords, int height)
+{
+    int N = scaler->kernel->size;
+    bool use_ar = scaler->conf.antiring > 0;
+    GLSL(color = vec4(0.0);)
+    GLSLF("{\n");
+    GLSL(float fcoord = fract(line - 0.5);)
+    GLSLF("float first = line - fcoord - %d.0;\n", N / 2 - 1);
+    GLSL(float d;)
+    GLSL(vec4 c;)
+    if (use_ar) {
+        GLSL(vec4 hi = vec4(0.0);)
+        GLSL(vec4 lo = vec4(1.0);)
+    }
+    pass_sample_separated_get_weights(sc, scaler);
+    GLSLF("// scaler samples\n");
+    for (int n = 0; n < N; n++) {
+        // Lines outside of the picture repeat its first or last one
+        GLSLF("d = clamp(first + %d.0, 0.5, %d.5) - line;\n", n, height - 1);
+        GLSLF("c = source_color(");
+        for (int i = 0; i < num_coords; i++)
+            GLSLF("%stexcoord%d + d * line_step%d", i ? ", " : "", i, i);
+        GLSLF(");\n");
+        GLSLF("color += vec4(weights[%d]) * c;\n", n);
+        if (use_ar && (n == N/2-1 || n == N/2)) {
+            GLSL(lo = min(lo, c);)
+            GLSL(hi = max(hi, c);)
+        }
+    }
+    if (use_ar)
+        GLSLF("color = mix(color, clamp(color, lo, hi), %f);\n",
+              scaler->conf.antiring);
+    GLSLF("}\n");
+}
+
 // Subroutine for computing and adding an individual texel contribution
 // If planar is false, samples directly
 // If planar is true, takes the pixel from inX[idx] where X is the component and

@@ -222,6 +222,7 @@ struct gl_video {
     struct ra_tex *integer_tex[4];
     struct ra_tex *chroma_tex[4];
     struct ra_tex *indirect_tex;
+    bool cheap_source;              // the color of a pixel is quickly calculated
     struct ra_tex *blend_subs_tex;
     struct ra_tex *error_diffusion_tex[2];
     struct ra_tex *screen_tex;
@@ -2110,6 +2111,72 @@ static void pass_sample_separated_x(struct gl_video *p, struct image src,
     pass_sample_separated_gen(p->sc, scaler, 1, 0);
 }
 
+// The size of the whole source, w * h, usually needs a texture of its own before
+// it can be scaled. If the video gets smaller, few enough of its lines are read
+// to calculate their colors right in the first pass of the scaler instead. For
+// 4K video, this saves the largest texture, and writing and reading all of it.
+// Returns false if this isn't possible. Otherwise, the current pass is the
+// second pass of the scaler afterwards.
+static bool pass_scale_source(struct gl_video *p, struct gl_transform transform,
+                              struct scaler *scaler, const struct scaler_config *conf,
+                              double scale_factor, int w, int h, int out_h)
+{
+    if (!p->cheap_source || p->pass_compute.active || !p->num_pass_imgs ||
+        (p->ra->caps & RA_CAP_PARALLEL_COMPUTE) || p->ra->glsl_version < 130 ||
+        transform.m[0][1] || transform.m[1][0] ||
+        conf->kernel.function == SCALER_BILINEAR)
+        return false;
+
+    reinit_scaler(p, scaler, conf, scale_factor, filter_sizes);
+    if (!scaler->kernel || scaler->kernel->polar ||
+        scaler->kernel->size * out_h > h * 3)
+        return false;
+
+    ra_tex_free(p->ra, &p->indirect_tex);
+
+    // The current pass becomes a function of the texture coordinates
+    char args[256] = {0};
+    for (int n = 0; n < p->num_pass_imgs; n++)
+        mp_snprintf_cat(args, sizeof(args), "%svec2 texcoord%d", n ? ", " : "", n);
+    gl_sc_make_function(p->sc, "source_color", args);
+
+    pass_describe_scaler(p, scaler, PLANE_RGB);
+    GLSLF("// first pass\n");
+    for (int n = 0; n < p->num_pass_imgs; n++) {
+        struct image *s = &p->pass_imgs[n];
+        struct gl_transform y = {
+            .m = {{1.0, 0.0}, {0.0, transform.m[1][1]}},
+            .t = {0.0, transform.t[1] * s->h / h},
+        };
+        float size[2] = {1, 1};
+        if (s->tex && !s->tex->params.non_normalized) {
+            size[0] = s->tex->params.w;
+            size[1] = s->tex->params.h;
+        }
+        gl_sc_uniform_vec2(p->sc, mp_tprintf(32, "line_step%d", n), (float[2]){
+            s->transform.m[0][1] * s->h / h / size[0],
+            s->transform.m[1][1] * s->h / h / size[1],
+        });
+        gl_transform_trans(s->transform, &y);
+        s->transform = y;
+    }
+    gl_sc_uniform_vec2(p->sc, "line_pos", (float[2]){
+        transform.m[1][1] * h / out_h, transform.t[1],
+    });
+    GLSL(float line = gl_FragCoord.y * line_pos.x + line_pos.y;)
+    pass_sample_separated_source(p->sc, scaler, p->num_pass_imgs, h);
+    finish_pass_tex_comps(p, &scaler->sep_fbo, w, out_h, p->components);
+
+    struct image src = image_wrap(scaler->sep_fbo, PLANE_RGB, p->components);
+    src.transform = (struct gl_transform) {
+        .m = {{transform.m[0][0], 0.0}, {0.0, 1.0}},
+        .t = {transform.t[0], 0.0},
+    };
+    pass_sample_separated_x(p, src, scaler);
+    skip_unused(p, p->components);
+    return true;
+}
+
 // Special helper for sampling from two separated stages
 static void pass_sample_separated(struct gl_video *p, struct image src,
                                   struct scaler *scaler, int w, int h)
@@ -2732,6 +2799,7 @@ static void pass_read_video(struct gl_video *p)
         }
     }
     p->components = coord;
+    p->cheap_source = deferred < 0 && !p->use_dovi;
 }
 
 // Utility function that simply binds a texture and reads from it, without any
@@ -3079,7 +3147,9 @@ static void pass_scale_main(struct gl_video *p)
         gl_transform_eq(transform, identity_trans) && !p->pass_compute.active)
     {
         skip_unused(p, p->components);
-    } else {
+    } else if (!pass_scale_source(p, transform, scaler, &scaler_conf, scale_factor,
+                                  p->texture_w, p->texture_h, vp_h))
+    {
         finish_pass_tex(p, &p->indirect_tex, p->texture_w, p->texture_h);
         struct image src = image_wrap(p->indirect_tex, PLANE_RGB, p->components);
         gl_transform_trans(transform, &src.transform);
