@@ -1302,6 +1302,10 @@ Video
     <decoder+vo>
         Enable both modes. Not recommended. Better than just ``decoder`` mode.
 
+        With ``--vd-queue-enable``, the decoder only skips frames if the video
+        is more than 0.2 seconds late and no frame waits in the queue. The VO
+        only drops a frame if a newer one waits.
+
     .. note::
 
         ``--vo=vdpau`` has its own code for the ``vo`` framedrop mode. Slight

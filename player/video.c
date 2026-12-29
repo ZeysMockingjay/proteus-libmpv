@@ -117,6 +117,7 @@ void reset_video_state(struct MPContext *mpctx)
     mpctx->num_past_frames = 0;
     mpctx->total_avsync_change = 0;
     mpctx->last_av_difference = 0;
+    mpctx->next_catch_up_pts = MP_NOPTS_VALUE;
     mpctx->mistimed_frames_total = 0;
     mpctx->drop_message_shown = 0;
     mpctx->audio_drift_compensation = 0;
@@ -353,6 +354,21 @@ void mp_force_video_refresh(struct MPContext *mpctx)
     }
 }
 
+// Without a newer frame, dropping a late one gains nothing: the decoder is what
+// takes too long, and the VO would go down to 10 FPS.
+static bool can_drop_frame(struct MPContext *mpctx, struct vo_chain *vo_c)
+{
+    if (!(mpctx->opts->frame_dropping & 1))
+        return false;
+    return !vo_c->track || !vo_c->track->dec ||
+           mp_decoder_wrapper_get_queued_frames(vo_c->track->dec) != 0;
+}
+
+// How late the video has to be for the decoder to leave out frames, and how
+// often it is asked to, in seconds. Only with --vd-queue-enable.
+#define CATCH_UP_LATE 0.200
+#define CATCH_UP_INTERVAL 0.500
+
 static void check_framedrop(struct MPContext *mpctx, struct vo_chain *vo_c)
 {
     struct MPOpts *opts = mpctx->opts;
@@ -366,9 +382,24 @@ static void check_framedrop(struct MPContext *mpctx, struct vo_chain *vo_c)
         if (fps <= 20 || fps >= 500)
             return;
         double frame_time =  1.0 / fps;
+        double late = mpctx->last_av_difference;
+        int queued = mp_decoder_wrapper_get_queued_frames(vo_c->track->dec);
+        if (queued >= 0) {
+            // The queue makes up for short delays. If frames wait in it, it's
+            // enough for the VO to drop some of them.
+            if (queued > 0 || late < CATCH_UP_LATE)
+                return;
+            // It takes a while until this has an effect. Asking for each frame
+            // would leave out far more than needed.
+            double next = mpctx->next_catch_up_pts;
+            if (next != MP_NOPTS_VALUE && mpctx->video_pts < next)
+                return;
+            mpctx->next_catch_up_pts = mpctx->video_pts + CATCH_UP_INTERVAL;
+            late = MPMIN(late, CATCH_UP_INTERVAL);
+        }
         // try to drop as many frames as we appear to be behind
         mp_decoder_wrapper_set_frame_drops(vo_c->track->dec,
-            MPCLAMP((mpctx->last_av_difference - 0.010) / frame_time, 0, 100));
+            MPCLAMP((late - 0.010) / frame_time, 0, 100));
     }
 }
 
@@ -1367,7 +1398,7 @@ void write_video(struct MPContext *mpctx)
         .pts = pts,
         .duration = -1,
         .still = mpctx->step_frames > 0,
-        .can_drop = opts->frame_dropping & 1,
+        .can_drop = can_drop_frame(mpctx, vo_c),
         .num_frames = MPMIN(mpctx->num_next_frames, req),
         .num_vsyncs = 1,
     };

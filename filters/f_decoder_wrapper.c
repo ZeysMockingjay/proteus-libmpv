@@ -567,6 +567,12 @@ void mp_decoder_wrapper_set_frame_drops(struct mp_decoder_wrapper *d, int num)
     mp_mutex_unlock(&p->cache_lock);
 }
 
+int mp_decoder_wrapper_get_queued_frames(struct mp_decoder_wrapper *d)
+{
+    struct priv *p = d->f->priv;
+    return p->queue ? mp_async_queue_get_frames(p->queue) : -1;
+}
+
 void mp_decoder_wrapper_set_early_keyframe(struct mp_decoder_wrapper *d, bool early)
 {
     struct priv *p = d->f->priv;

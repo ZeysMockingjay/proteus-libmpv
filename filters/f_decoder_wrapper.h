@@ -50,6 +50,9 @@ void mp_decoder_wrapper_set_extra_hw_frames(struct mp_decoder_wrapper *d, int n)
 // Legacy decoder framedrop control.
 void mp_decoder_wrapper_set_frame_drops(struct mp_decoder_wrapper *d, int num);
 
+// How many decoded frames wait in the queue, or -1 if there is no queue.
+int mp_decoder_wrapper_get_queued_frames(struct mp_decoder_wrapper *d);
+
 // Whether the first keyframe after a reset is wanted as early as possible, even
 // if the decoder has to do it twice for that.
 void mp_decoder_wrapper_set_early_keyframe(struct mp_decoder_wrapper *d, bool early);
