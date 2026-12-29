@@ -15,7 +15,7 @@ Films start and jump much sooner, the graphics chip has less to do, and the colo
 
 <br />
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="../proteus/page/comparison-dark.svg" /><img src="../proteus/page/comparison-light.svg" alt="Compared with mpv 0.42: the first picture of a film appears after 52 instead of 169 milliseconds, and after 404 instead of 790 if the film is on a distant server. A jump takes 16 instead of 23 milliseconds, and 111 instead of 212 on a distant server. For each picture, the graphics chip works 6.6 instead of 9.2 milliseconds with a 1080p film, and 13.8 instead of 27.0 milliseconds with a 4K film. A 1080p film with 10 bit, which the processor decodes, takes 60 instead of 72 % of a processor core, and drawing each of its pictures 0.8 instead of 2.5 milliseconds. For an HDR picture, the graphics chip works 12.1 instead of 26.5 milliseconds." width="1000" /></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="../proteus/page/comparison-dark.svg" /><img src="../proteus/page/comparison-light.svg" alt="Compared with mpv 0.42: the first picture of a film appears after 55 instead of 161 milliseconds, and after 403 instead of 783 if the film is on a distant server. A jump takes 16 instead of 22 milliseconds, and 110 instead of 210 on a distant server. For each picture, the graphics chip works 6.5 instead of 8.0 milliseconds with a 1080p film, and 7.8 instead of 26.5 milliseconds with a 4K film." width="1000" /></picture>
 
 <sub>Measured on a laptop from 2016 (Core i7-6500U, HD Graphics 520), with the second connection for the distant server. [All numbers, and how to repeat the test](../proteus/benchmark/README.md)</sub>
 
@@ -46,6 +46,7 @@ It was made for [Proteus](https://github.com/ZeysMockingjay/Proteus), a clean, g
 - When the processor decodes a film, the graphics chip reads each picture right where the decoder has written it. mpv copies it twice before it gets there. It also works for apps that don't use `MPV_RENDER_PARAM_ADVANCED_CONTROL`, and where the graphics chip can't do it, everything is as before. [More about that](../proteus/benchmark/README.md#without-a-copy)
 - With hardware decoding, one thread is enough for the decoder. Four of them, as before, only keep pictures waiting and need 47 MB more memory with a 4K film.
 - A film that fits the screen exactly is drawn directly, without a copy in between.
+- A film that is larger than the screen, like 4K on a 1080p one, is scaled right from the decoded picture. mpv first writes all of it to a texture of its full size, 66 MB for 4K, and then reads it again. [More about that](../proteus/benchmark/README.md#4k-in-one-step-less)
 - Colours are scaled with fewer and smaller steps in between. If a film is shown smaller than it is, like 4K on a 1080p screen, they are scaled the simple way.
 - After a jump, the first pictures skip the queue of the hardware decoder.
 
