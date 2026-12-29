@@ -47,18 +47,6 @@ static bool is_software_gl(GL *gl)
            strcmp(renderer, "Apple Software Renderer") == 0;
 }
 
-// This guesses whether our DR path is fast or slow
-static bool is_fast_dr(GL *gl)
-{
-    const char *vendor = gl->GetString(GL_VENDOR);
-    if (!vendor)
-        return false;
-
-    return strcasecmp(vendor, "AMD") == 0 ||
-           strcasecmp(vendor, "NVIDIA Corporation") == 0 ||
-           strcasecmp(vendor, "ATI Technologies Inc.") == 0;    // AMD on Windows
-}
-
 static void GLAPIENTRY dummy_glBindFramebuffer(GLenum target, GLuint framebuffer)
 {
     mp_assert(framebuffer == 0);
@@ -681,9 +669,6 @@ void mpgl_load_functions2(GL *gl, void *(*get_fn)(void *ctx, const char *n),
         gl->mpgl_caps |= MPGL_CAP_SW;
         mp_verbose(log, "Detected suspected software renderer.\n");
     }
-
-    if (!is_fast_dr(gl))
-        gl->mpgl_caps |= MPGL_CAP_SLOW_DR;
 
     // GL_ARB_compute_shader & GL_ARB_shader_image_load_store
     if (gl->DispatchCompute && gl->BindImageTexture)

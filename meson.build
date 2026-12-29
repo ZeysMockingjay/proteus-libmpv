@@ -1535,6 +1535,12 @@ if features['dmabuf-interop-gl']
     sources += files('video/out/hwdec/dmabuf_interop_gl.c')
 endif
 
+features += {'gl-shared-mem': features['dmabuf-interop-gl'] and features['gbm']
+                              and cc.has_header('linux/dma-buf.h')}
+if features['gl-shared-mem']
+    sources += files('video/out/opengl/shared_mem.c')
+endif
+
 vdpau_opt = get_option('vdpau').require(
     features['x11'],
     error_message: 'x11 was not found!',

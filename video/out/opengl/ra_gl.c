@@ -4,6 +4,11 @@
 #include "utils.h"
 #include "ra_gl.h"
 
+#include "config.h"
+#if HAVE_GL_SHARED_MEM
+#include "shared_mem.h"
+#endif
+
 static const struct ra_fns ra_fns_gl;
 
 // For ra.priv
@@ -11,6 +16,10 @@ struct ra_gl {
     GL *gl;
     bool debug_enable;
     bool timer_active; // hack for GL_TIME_ELAPSED limitations
+#if HAVE_GL_SHARED_MEM
+    struct gl_shared_ctx *shared_ctx; // created when needed
+    bool shared_failed;
+#endif
 };
 
 // For ra_tex.priv
@@ -31,6 +40,9 @@ struct ra_buf_gl {
     GLenum target;
     GLuint buffer;
     GLsync fence;
+#if HAVE_GL_SHARED_MEM
+    struct gl_shared_mem *shared; // ra_buf_params.sampled, instead of buffer
+#endif
 };
 
 // For ra_renderpass.priv
@@ -103,7 +115,6 @@ static int ra_init_gl(struct ra *ra, GL *gl)
         {RA_CAP_COMPUTE,            MPGL_CAP_COMPUTE_SHADER},
         {RA_CAP_NUM_GROUPS,         MPGL_CAP_COMPUTE_SHADER},
         {RA_CAP_NESTED_ARRAY,       MPGL_CAP_NESTED_ARRAY},
-        {RA_CAP_SLOW_DR,            MPGL_CAP_SLOW_DR},
     };
 
     for (int i = 0; i < MP_ARRAY_SIZE(caps_map); i++) {
@@ -531,6 +542,13 @@ static bool gl_tex_upload(struct ra *ra,
         return ra_tex_upload_pbo(ra, &tex_gl->pbo, params);
 
     const void *src = params->src;
+#if HAVE_GL_SHARED_MEM
+    if (buf && buf_gl->shared) {
+        // OpenGL doesn't know this memory as a buffer
+        src = (char *)buf->data + params->buf_offset;
+        buf = NULL;
+    }
+#endif
     if (buf) {
         gl->BindBuffer(GL_PIXEL_UNPACK_BUFFER, buf_gl->buffer);
         src = (void *)params->buf_offset;
@@ -602,6 +620,15 @@ static void gl_buf_destroy(struct ra *ra, struct ra_buf *buf)
     if (buf_gl->fence)
         gl->DeleteSync(buf_gl->fence);
 
+#if HAVE_GL_SHARED_MEM
+    if (buf_gl->shared) {
+        gl_shared_free(buf_gl->shared);
+        talloc_free(buf_gl);
+        talloc_free(buf);
+        return;
+    }
+#endif
+
     if (buf->data) {
         gl->BindBuffer(buf_gl->target, buf_gl->buffer);
         gl->UnmapBuffer(buf_gl->target);
@@ -613,10 +640,97 @@ static void gl_buf_destroy(struct ra *ra, struct ra_buf *buf)
     talloc_free(buf);
 }
 
+#if HAVE_GL_SHARED_MEM
+static struct ra_buf *gl_buf_create_shared(struct ra *ra,
+                                           const struct ra_buf_params *params)
+{
+    struct ra_gl *p = ra->priv;
+
+    if (!p->shared_ctx && !p->shared_failed) {
+        p->shared_ctx = gl_shared_create(p, ra->log, p->gl);
+        p->shared_failed = !p->shared_ctx;
+    }
+    if (!p->shared_ctx || !p->gl->FenceSync)
+        return NULL;
+
+    void *data;
+    struct gl_shared_mem *mem = gl_shared_alloc(p->shared_ctx, params->size, &data);
+    if (!mem)
+        return NULL;
+
+    struct ra_buf *buf = talloc_zero(NULL, struct ra_buf);
+    buf->params = *params;
+    buf->params.initial_data = NULL;
+    buf->data = data;
+    struct ra_buf_gl *buf_gl = buf->priv = talloc_zero(NULL, struct ra_buf_gl);
+    buf_gl->shared = mem;
+    return buf;
+}
+
+static struct ra_tex *gl_buf_tex_create(struct ra *ra, struct ra_buf *buf,
+                                        const struct ra_tex_params *params,
+                                        size_t offset, int stride)
+{
+    GL *gl = ra_gl_get(ra);
+    struct ra_buf_gl *buf_gl = buf->priv;
+    const struct ra_format *fmt = params->format;
+
+    if (!buf_gl->shared || params->dimensions != 2 || params->non_normalized ||
+        params->render_dst || params->storage_dst || params->blit_src ||
+        params->blit_dst || params->host_mutable || params->downloadable ||
+        params->src_repeat || fmt->ctype != RA_CTYPE_UNORM || !fmt->ordered ||
+        fmt->luminance_alpha || fmt->special_imgfmt ||
+        fmt->pixel_size * 8 != fmt->component_size[0] * fmt->num_components)
+        return NULL;
+
+    struct ra_tex *tex = gl_tex_create_blank(ra, params);
+    if (!tex)
+        return NULL;
+    struct ra_tex_gl *tex_gl = tex->priv;
+    tex_gl->own_objects = true;
+
+    gl->GenTextures(1, &tex_gl->texture);
+    gl->BindTexture(tex_gl->target, tex_gl->texture);
+    GLint filter = params->src_linear ? GL_LINEAR : GL_NEAREST;
+    gl->TexParameteri(tex_gl->target, GL_TEXTURE_MIN_FILTER, filter);
+    gl->TexParameteri(tex_gl->target, GL_TEXTURE_MAG_FILTER, filter);
+    gl->TexParameteri(tex_gl->target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    gl->TexParameteri(tex_gl->target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    bool ok = gl_shared_bind_texture(buf_gl->shared, fmt->component_size[0],
+                                     fmt->num_components, params->w, params->h,
+                                     offset, stride);
+    gl->BindTexture(tex_gl->target, 0);
+    if (!ok)
+        ra_tex_free(ra, &tex);
+    return tex;
+}
+
+static void gl_buf_tex_use(struct ra *ra, struct ra_buf *buf, bool start)
+{
+    GL *gl = ra_gl_get(ra);
+    struct ra_buf_gl *buf_gl = buf->priv;
+
+    if (start) {
+        gl_shared_use_gpu(buf_gl->shared);
+    } else {
+        gl->DeleteSync(buf_gl->fence);
+        buf_gl->fence = gl->FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    }
+}
+#endif
+
 static struct ra_buf *gl_buf_create(struct ra *ra,
                                     const struct ra_buf_params *params)
 {
     GL *gl = ra_gl_get(ra);
+
+    if (params->sampled) {
+#if HAVE_GL_SHARED_MEM
+        if (params->host_mapped)
+            return gl_buf_create_shared(ra, params);
+#endif
+        return NULL;
+    }
 
     if (params->host_mapped && !gl->BufferStorage)
         return NULL;
@@ -696,6 +810,10 @@ static bool gl_buf_poll(struct ra *ra, struct ra_buf *buf)
         if (res == GL_ALREADY_SIGNALED) {
             gl->DeleteSync(buf_gl->fence);
             buf_gl->fence = NULL;
+#if HAVE_GL_SHARED_MEM
+            if (buf_gl->shared)
+                gl_shared_use_cpu(buf_gl->shared);
+#endif
         }
     }
 
@@ -1221,6 +1339,10 @@ static const struct ra_fns ra_fns_gl = {
     .buf_destroy            = gl_buf_destroy,
     .buf_update             = gl_buf_update,
     .buf_poll               = gl_buf_poll,
+#if HAVE_GL_SHARED_MEM
+    .buf_tex_create         = gl_buf_tex_create,
+    .buf_tex_use            = gl_buf_tex_use,
+#endif
     .clear                  = gl_clear,
     .blit                   = gl_blit,
     .uniform_layout         = std140_layout,

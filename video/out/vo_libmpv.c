@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <libavutil/buffer.h>
+
 #include "mpv_talloc.h"
 #include "common/common.h"
 #include "misc/bstr.h"
@@ -57,6 +59,28 @@ struct vo_priv {
     struct mpv_render_context *ctx; // immutable after init
 };
 
+// Images in memory of the GPU for software decoders, if MPV_RENDER_PARAM_ADVANCED_CONTROL
+// is not used. Only the render thread can allocate and free them, and nothing may wait for
+// it in this mode. So it allocates them when it is called anyway, the decoder takes one if
+// there is one, and uses normal memory otherwise. No thread ever waits for another one.
+struct image_request {
+    int imgfmt, w, h, stride_align, flags;
+};
+
+struct image_stock {
+    mp_mutex lock;
+    // --- Protected by lock
+    struct image_request req;   // what the decoder asked for the last time
+    struct mp_image **ready;    // can be taken by the decoder
+    int num_ready;
+    int wanted;                 // how many are missing
+    bool failed;                // can't be allocated, or would be slow
+    bool direct_free;           // the render context is being destroyed
+    AVBufferRef **unused;       // to be freed by the render thread
+    int num_unused;
+    int in_flight;              // taken, and not freed yet
+};
+
 struct mpv_render_context {
     struct mp_log *log;
     struct mpv_global *global;
@@ -68,6 +92,7 @@ struct mpv_render_context {
     struct mp_dispatch_queue *dispatch;
     bool advanced_control;
     struct dr_helper *dr;           // NULL if advanced_control disabled
+    struct image_stock *stock;      // NULL if advanced_control enabled
 
     mp_mutex control_lock;
     // --- Protected by control_lock
@@ -170,6 +195,134 @@ static struct mp_image *render_get_image(void *ptr, int imgfmt, int w, int h,
     return ctx->renderer->fns->get_image(ctx->renderer, imgfmt, w, h, stride_align, flags);
 }
 
+struct stock_image {
+    struct mpv_render_context *ctx;
+    AVBufferRef *ref;
+};
+
+// Called by any thread as soon as nothing uses the image anymore.
+static void stock_free_image(void *opaque, uint8_t *data)
+{
+    struct stock_image *img = opaque;
+    struct mpv_render_context *ctx = img->ctx;
+    struct image_stock *st = ctx->stock;
+
+    mp_mutex_lock(&st->lock);
+    mp_assert(st->in_flight > 0);
+    st->in_flight--;
+    bool direct = st->direct_free;
+    if (!direct)
+        MP_TARRAY_APPEND(st, st->unused, st->num_unused, img->ref);
+    mp_mutex_unlock(&st->lock);
+
+    if (direct) {
+        av_buffer_unref(&img->ref);
+    } else {
+        update(ctx);
+    }
+    talloc_free(img);
+}
+
+static bool same_request(const struct image_request *a, const struct image_request *b)
+{
+    return a->imgfmt == b->imgfmt && a->w == b->w && a->h == b->h &&
+           a->stride_align == b->stride_align && a->flags == b->flags;
+}
+
+// Called by the decoder threads.
+static struct mp_image *stock_get_image(struct mpv_render_context *ctx,
+                                        struct image_request req)
+{
+    struct image_stock *st = ctx->stock;
+    struct mp_image *res = NULL;
+
+    mp_mutex_lock(&st->lock);
+    if (!same_request(&st->req, &req)) {
+        // The render thread frees the images that don't fit anymore.
+        st->req = req;
+        st->wanted = 0;
+        st->failed = false;
+        for (int n = 0; n < st->num_ready; n++) {
+            MP_TARRAY_APPEND(st, st->unused, st->num_unused, st->ready[n]->bufs[0]);
+            st->ready[n]->bufs[0] = NULL;
+            talloc_free(st->ready[n]);
+        }
+        st->num_ready = 0;
+    }
+    if (st->num_ready) {
+        res = st->ready[--st->num_ready];
+        struct stock_image *img = talloc_ptrtype(NULL, img);
+        *img = (struct stock_image){ .ctx = ctx, .ref = res->bufs[0] };
+        res->bufs[0] = av_buffer_create(img->ref->data, img->ref->size,
+                                        stock_free_image, img, 0);
+        MP_HANDLE_OOM(res->bufs[0]);
+        st->in_flight++;
+    } else if (req.imgfmt && !st->failed) {
+        st->wanted = MPMIN(st->wanted + 1, 4);
+    }
+    bool missing = st->wanted;
+    mp_mutex_unlock(&st->lock);
+
+    if (missing)
+        update(ctx);
+    return res;
+}
+
+// Called by the render thread. Returns true if there is more to do.
+static bool stock_update(struct mpv_render_context *ctx, bool allocate)
+{
+    struct image_stock *st = ctx->stock;
+    if (!st)
+        return false;
+
+    mp_mutex_lock(&st->lock);
+    AVBufferRef **unused = talloc_steal(NULL, st->unused);
+    int num_unused = st->num_unused;
+    st->unused = NULL;
+    st->num_unused = 0;
+    struct image_request req = st->req;
+    bool wanted = st->wanted;
+    mp_mutex_unlock(&st->lock);
+
+    for (int n = 0; n < num_unused; n++)
+        av_buffer_unref(&unused[n]);
+    talloc_free(unused);
+
+    if (!allocate || !wanted)
+        return false;
+
+    // One at a time, because the kernel has to clear the memory first.
+    struct mp_image *img = render_get_image(ctx, req.imgfmt, req.w, req.h,
+                                            req.stride_align, req.flags);
+    // There is exactly one buffer.
+    mp_assert(!img || (img->bufs[0] && !img->bufs[1]));
+
+    mp_mutex_lock(&st->lock);
+    if (same_request(&st->req, &req)) {
+        if (img) {
+            st->wanted = MPMAX(st->wanted - 1, 0);
+            MP_TARRAY_APPEND(st, st->ready, st->num_ready, img);
+            img = NULL;
+        } else {
+            st->failed = true;
+            st->wanted = 0;
+        }
+    }
+    bool more = st->wanted;
+    mp_mutex_unlock(&st->lock);
+    talloc_free(img);
+    return more;
+}
+
+// The decoder is gone, so nothing needs the images anymore. Can be called by any thread.
+static void stock_clear(struct mpv_render_context *ctx)
+{
+    if (ctx->stock) {
+        stock_get_image(ctx, (struct image_request){0});
+        update(ctx);
+    }
+}
+
 int mpv_render_context_create(mpv_render_context **res, mpv_handle *mpv,
                               mpv_render_param *params)
 {
@@ -234,6 +387,11 @@ int mpv_render_context_create(mpv_render_context **res, mpv_handle *mpv,
     if (ctx->renderer->fns->get_image && ctx->advanced_control)
         ctx->dr = dr_helper_create(ctx->dispatch, render_get_image, ctx);
 
+    if (ctx->renderer->fns->get_image && !ctx->advanced_control) {
+        ctx->stock = talloc_zero(ctx, struct image_stock);
+        mp_mutex_init(&ctx->stock->lock);
+    }
+
     if (!mp_set_main_render_context(ctx->client_api, ctx, true)) {
         MP_ERR(ctx, "There is already a mpv_render_context set.\n");
         mpv_render_context_free(ctx);
@@ -270,6 +428,11 @@ void mpv_render_context_free(mpv_render_context *ctx)
 {
     if (!ctx)
         return;
+
+    // Images that are freed below would call it, and the user doesn't expect that.
+    mp_mutex_lock(&ctx->update_lock);
+    ctx->update_cb = NULL;
+    mp_mutex_unlock(&ctx->update_lock);
 
     // From here on, ctx becomes invisible and cannot be newly acquired. Only
     // a VO could still hold a reference.
@@ -322,6 +485,14 @@ void mpv_render_context_free(mpv_render_context *ctx)
     // Possibly remaining outstanding work.
     mp_dispatch_queue_process(ctx->dispatch, 0);
 
+    if (ctx->stock) {
+        stock_clear(ctx);
+        mp_mutex_lock(&ctx->stock->lock);
+        ctx->stock->direct_free = true;
+        mp_mutex_unlock(&ctx->stock->lock);
+        stock_update(ctx, false);
+    }
+
     forget_frames(ctx, true);
 
     if (ctx->renderer) {
@@ -330,6 +501,10 @@ void mpv_render_context_free(mpv_render_context *ctx)
         talloc_free(ctx->renderer);
     }
     talloc_free(ctx->dr);
+    if (ctx->stock) {
+        mp_assert(!ctx->stock->in_flight);
+        mp_mutex_destroy(&ctx->stock->lock);
+    }
     talloc_free(ctx->dispatch);
 
     mp_cond_destroy(&ctx->update_cond);
@@ -474,6 +649,10 @@ int mpv_render_context_render(mpv_render_context *ctx, mpv_render_param *params)
     if (frame != &dummy)
         talloc_free(frame);
 
+    // After the picture, so that it doesn't have to wait for this.
+    if (stock_update(ctx, do_render))
+        more = true;
+
     if (more)
         update(ctx);
 
@@ -509,6 +688,10 @@ uint64_t mpv_render_context_update(mpv_render_context *ctx)
     if (ctx->next_frame || ctx->num_prepare)
         res |= MPV_RENDER_UPDATE_FRAME;
     mp_mutex_unlock(&ctx->lock);
+
+    // A waiting picture is more important. The render call does this after it.
+    if (stock_update(ctx, !res))
+        update(ctx);
     return res;
 }
 
@@ -749,8 +932,26 @@ static struct mp_image *get_image(struct vo *vo, int imgfmt, int w, int h,
 
     if (ctx->dr)
         return dr_helper_get_image(ctx->dr, imgfmt, w, h, stride_align, flags);
+    if (ctx->stock)
+        return stock_get_image(ctx, (struct image_request){
+            .imgfmt = imgfmt, .w = w, .h = h,
+            .stride_align = stride_align, .flags = flags,
+        });
 
     return NULL;
+}
+
+static bool get_image_later(struct vo *vo)
+{
+    struct vo_priv *p = vo->priv;
+    struct image_stock *st = p->ctx->stock;
+
+    if (!st)
+        return false;
+    mp_mutex_lock(&st->lock);
+    bool later = !st->failed;
+    mp_mutex_unlock(&st->lock);
+    return later;
 }
 
 static int reconfig(struct vo *vo, struct mp_image_params *params)
@@ -776,6 +977,7 @@ static void uninit(struct vo *vo)
     struct mpv_render_context *ctx = p->ctx;
 
     control(vo, VOCTRL_UNINIT, NULL);
+    stock_clear(ctx);
 
     mp_mutex_lock(&ctx->lock);
 
@@ -841,6 +1043,7 @@ const struct vo_driver video_out_libmpv = {
     .reconfig = reconfig,
     .control = control,
     .get_image_ts = get_image,
+    .get_image_later_ts = get_image_later,
     .draw_frame = draw_frame,
     .flip_page = flip_page,
     .uninit = uninit,

@@ -1842,6 +1842,13 @@ struct vo_frame *vo_get_current_vo_frame(struct vo *vo)
     return r;
 }
 
+// Whether vo_get_image() may work for one of the next frames, although it just failed.
+// Can be called from any thread, like vo_get_image().
+bool vo_get_image_later(struct vo *vo)
+{
+    return vo->driver->get_image_later_ts && vo->driver->get_image_later_ts(vo);
+}
+
 struct mp_image *vo_get_image(struct vo *vo, int imgfmt, int w, int h,
                               int stride_align, int flags)
 {

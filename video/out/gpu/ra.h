@@ -80,7 +80,6 @@ enum {
     RA_CAP_FRAGCOORD      = 1 << 10, // supports reading from gl_FragCoord
     RA_CAP_PARALLEL_COMPUTE  = 1 << 11, // supports parallel compute shaders
     RA_CAP_NUM_GROUPS     = 1 << 12, // supports gl_NumWorkGroups
-    RA_CAP_SLOW_DR        = 1 << 13, // direct rendering is assumed to be slow
     RA_CAP_SUBGROUPS      = 1 << 14, // supports subgroupAdd() etc. in compute shaders
     RA_CAP_FRAG_BUF_RW    = 1 << 15, // supports RA_VARTYPE_BUF_RW in fragment shaders
 };
@@ -204,6 +203,8 @@ struct ra_buf_params {
     size_t size;
     bool host_mapped;  // create a read-writable persistent mapping (ra_buf.data)
     bool host_mutable; // contents may be updated via buf_update()
+    bool sampled;      // buf_tex_create() is going to be used. Creating the buffer
+                       // fails if that's not possible.
     // If non-NULL, the buffer will be created with these contents. Otherwise,
     // the initial data is undefined.
     void *initial_data;
@@ -441,6 +442,18 @@ struct ra_fns {
     // in use is an error and may result in graphical corruption. Optional, if
     // NULL then all buffers are always usable.
     bool (*buf_poll)(struct ra *ra, struct ra_buf *buf);
+
+    // Create a texture that shows a part of a buffer (ra_buf_params.sampled), without
+    // copying it. offset and stride are in bytes. The texture must be freed before the
+    // buffer. Returns NULL on failure. Optional.
+    struct ra_tex *(*buf_tex_create)(struct ra *ra, struct ra_buf *buf,
+                                     const struct ra_tex_params *params,
+                                     size_t offset, int stride);
+
+    // Has to be called with start=true before the textures of a buffer are used, and
+    // with start=false after that. The contents must not be changed from the first call
+    // until buf_poll returns true after the second one. Reading them is always fine.
+    void (*buf_tex_use)(struct ra *ra, struct ra_buf *buf, bool start);
 
     // Returns the layout requirements of a uniform buffer element. Optional,
     // but must be implemented if RA_CAP_BUF_RO is supported.

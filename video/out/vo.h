@@ -415,6 +415,13 @@ struct vo_driver {
     struct mp_image *(*get_image_ts)(struct vo *vo, int imgfmt, int w, int h,
                                      int stride_align, int flags);
 
+    /*
+     * Thread-safe variant. Optional. Returns true if get_image_ts only returns NULL
+     * because the images aren't allocated yet, so that it's worth asking again for
+     * the next frame.
+     */
+    bool (*get_image_later_ts)(struct vo *vo);
+
     /* Render the given frame. Note that this is also called when repeating
      * or redrawing frames.
      *
@@ -582,6 +589,7 @@ double vo_get_display_fps(struct vo *vo);
 void * vo_get_display_swapchain(struct vo *vo);
 double vo_get_delay(struct vo *vo);
 struct vo_frame *vo_get_current_vo_frame(struct vo *vo);
+bool vo_get_image_later(struct vo *vo);
 struct mp_image *vo_get_image(struct vo *vo, int imgfmt, int w, int h,
                               int stride_align, int flags);
 

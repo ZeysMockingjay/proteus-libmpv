@@ -388,6 +388,14 @@ static struct mp_image *screenshot_get(struct MPContext *mpctx, int mode,
         if (!nimage)
             return NULL;
         image = nimage;
+    } else if (image && use_sw) {
+        // It can be in memory of the VO, which must not be used anymore after the VO is
+        // gone. But writing a file takes long, and the player can be closed meanwhile.
+        struct mp_image *nimage = mp_image_new_copy(image);
+        talloc_free(image);
+        if (!nimage)
+            return NULL;
+        image = nimage;
     }
 
     if (use_sw && image && scaled) {

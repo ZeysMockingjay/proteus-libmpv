@@ -47,8 +47,6 @@ struct ra *ra_create_pl(pl_gpu gpu, struct mp_log *log)
         ra->caps |= RA_CAP_PARALLEL_COMPUTE;
     if (gpu->limits.max_variable_comps)
         ra->caps |= RA_CAP_GLOBAL_UNIFORM;
-    if (!gpu->limits.host_cached)
-        ra->caps |= RA_CAP_SLOW_DR;
 
     if (gpu->limits.max_tex_1d_dim)
         ra->caps |= RA_CAP_TEX_1D;

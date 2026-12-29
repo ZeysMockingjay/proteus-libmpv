@@ -62,6 +62,9 @@ struct texplane {
 
 struct video_image {
     struct texplane planes[4];
+    struct ra_tex *upload_tex[4]; // planes[].tex, unless the decoder's memory is used
+    struct ra_tex_params upload_params[4];
+    bool dr_mapped;               // planes[].tex are the ones of a dr_buffer
     struct mp_image *mpi;       // original input image
     uint64_t id;                // unique ID identifying mpi contents
     bool hwdec_mapped;
@@ -135,8 +138,19 @@ struct pass_info {
     struct mp_pass_perf perf;
 };
 
+// How software decoders write to memory of the GPU, in the order they are tried.
+enum dr_mode {
+    DR_MODE_SAMPLED,    // the GPU reads the image where the decoder has written it
+    DR_MODE_UPLOAD,     // the GPU copies it to a texture
+    DR_MODE_NONE,
+};
+
 struct dr_buffer {
     struct ra_buf *buf;
+    // Textures for the planes of the image. Only if buf->params.sampled is set.
+    struct ra_tex *tex[4];
+    size_t tex_offset[4];
+    int tex_stride[4];
     // The mpi reference will keep the data from being recycled (or from other
     // references gaining write access) while the GPU is accessing the buffer.
     struct mp_image *mpi;
@@ -185,6 +199,10 @@ struct gl_video {
 
     struct dr_buffer *dr_buffers;
     int num_dr_buffers;
+    enum dr_mode dr_mode;
+    int dr_imgfmt, dr_w; // of the images for which dr_mode has been found out
+    int dr_mapped_frames; // how many images in a row didn't need a copy
+    bool dr_checked; // whether the memory in this mode is known to be fast to read
 
     bool using_dr_path;
 
@@ -1085,6 +1103,7 @@ static void init_video(struct gl_video *p)
     if (!p->hwdec_active) {
         struct video_image *vimg = &p->image;
 
+        p->dr_mapped_frames = 0;
         struct mp_image layout = {0};
         mp_image_set_params(&layout, &p->image_params);
 
@@ -1111,6 +1130,8 @@ static void init_video(struct gl_video *p)
                        params.w, params.h);
 
             plane->tex = ra_tex_create(p->ra, &params);
+            vimg->upload_tex[n] = plane->tex;
+            vimg->upload_params[n] = params;
             p->use_integer_conversion |= format->ctype == RA_CTYPE_UINT;
         }
     }
@@ -1173,6 +1194,17 @@ static void unref_current_image(struct gl_video *p)
         vimg->hwdec_mapped = false;
     }
 
+    if (vimg->dr_mapped) {
+        struct dr_buffer *buffer = gl_find_dr_buffer(p, vimg->mpi->planes[0]);
+        p->ra->fns->buf_tex_use(p->ra, buffer->buf, false);
+        // The decoder must not get it back before the GPU is done.
+        if (!buffer->mpi)
+            MPSWAP(struct mp_image *, buffer->mpi, vimg->mpi);
+        for (int n = 0; n < p->plane_count; n++)
+            vimg->planes[n].tex = vimg->upload_tex[n];
+        vimg->dr_mapped = false;
+    }
+
     vimg->id = 0;
 
     mp_image_unrefp(&vimg->mpi);
@@ -1201,8 +1233,7 @@ static void uninit_video(struct gl_video *p)
     unref_current_image(p);
 
     for (int n = 0; n < p->plane_count; n++) {
-        struct texplane *plane = &vimg->planes[n];
-        ra_tex_free(p->ra, &plane->tex);
+        ra_tex_free(p->ra, &vimg->upload_tex[n]);
     }
     *vimg = (struct video_image){0};
 
@@ -4209,6 +4240,61 @@ void gl_video_perfdata(struct gl_video *p, struct voctrl_performance_data *out)
     frame_perf_data(p->pass_redraw, &out->redraw);
 }
 
+// If the decoder has written the image to memory which the GPU can sample, do that.
+// Returns false if the image has to be uploaded.
+static bool map_dr_image(struct gl_video *p, struct mp_image *mpi)
+{
+    struct video_image *vimg = &p->image;
+    struct dr_buffer *buffer = gl_find_dr_buffer(p, mpi->planes[0]);
+    if (!buffer || !buffer->buf->params.sampled)
+        return false;
+
+    for (int n = 0; n < p->plane_count; n++) {
+        if (!vimg->upload_params[n].format || mpi->stride[n] <= 0 ||
+            gl_find_dr_buffer(p, mpi->planes[n]) != buffer)
+            return false;
+
+        struct ra_tex_params params = vimg->upload_params[n];
+        params.host_mutable = false;
+        size_t offset = mpi->planes[n] - (uint8_t *)buffer->buf->data;
+
+        struct ra_tex *tex = buffer->tex[n];
+        if (tex && (tex->params.w != params.w || tex->params.h != params.h ||
+                    tex->params.format != params.format ||
+                    buffer->tex_offset[n] != offset ||
+                    buffer->tex_stride[n] != mpi->stride[n]))
+            ra_tex_free(p->ra, &buffer->tex[n]);
+
+        if (!buffer->tex[n]) {
+            buffer->tex[n] = p->ra->fns->buf_tex_create(p->ra, buffer->buf, &params,
+                                                        offset, mpi->stride[n]);
+            if (!buffer->tex[n]) {
+                // Upload it instead. This doesn't use the GPU, but new ones will.
+                p->dr_mode = MPMAX(p->dr_mode, DR_MODE_UPLOAD);
+                p->dr_checked = false;
+                return false;
+            }
+            buffer->tex_offset[n] = offset;
+            buffer->tex_stride[n] = mpi->stride[n];
+        }
+    }
+
+    p->ra->fns->buf_tex_use(p->ra, buffer->buf, true);
+    for (int n = 0; n < p->plane_count; n++) {
+        vimg->planes[n].tex = buffer->tex[n];
+        vimg->planes[n].flipped = false;
+    }
+    vimg->dr_mapped = true;
+
+    // The textures for copies are as big as an image. The first images of a decoder can
+    // still need them, but not a video that has been playing for a while.
+    if (p->dr_mapped_frames < 48 && ++p->dr_mapped_frames == 48) {
+        for (int n = 0; n < p->plane_count; n++)
+            ra_tex_free(p->ra, &vimg->upload_tex[n]);
+    }
+    return true;
+}
+
 // Returns false on failure.
 static bool pass_upload_image(struct gl_video *p, struct mp_image *mpi, uint64_t id)
 {
@@ -4269,6 +4355,21 @@ static bool pass_upload_image(struct gl_video *p, struct mp_image *mpi, uint64_t
 
     if (mpi->params.vflip)
         mp_image_vflip(mpi);
+
+    if (map_dr_image(p, mpi)) {
+        timer_pool_stop(p->upload_timer);
+        if (!p->using_dr_path)
+            MP_VERBOSE(p, "DR enabled: yes, without a copy\n");
+        p->using_dr_path = true;
+        return true;
+    }
+
+    p->dr_mapped_frames = 0;
+    for (int n = 0; n < p->plane_count; n++) {
+        if (!vimg->upload_tex[n] && vimg->upload_params[n].format)
+            vimg->upload_tex[n] = ra_tex_create(p->ra, &vimg->upload_params[n]);
+        vimg->planes[n].tex = vimg->upload_tex[n];
+    }
 
     for (int n = 0; n < p->plane_count; n++) {
         struct texplane *plane = &vimg->planes[n];
@@ -4825,13 +4926,17 @@ void gl_video_set_ambient_lux(struct gl_video *p, double lux)
     }
 }
 
-static void *gl_video_dr_alloc_buffer(struct gl_video *p, size_t size)
+static void *gl_video_dr_alloc_buffer(struct gl_video *p, size_t size, bool sampled)
 {
     struct ra_buf_params params = {
         .type = RA_BUF_TYPE_TEX_UPLOAD,
         .host_mapped = true,
+        .sampled = sampled,
         .size = size,
     };
+
+    if (sampled && !p->ra->fns->buf_tex_create)
+        return NULL;
 
     struct ra_buf *buf = ra_buf_create(p->ra, &params);
     if (!buf)
@@ -4843,6 +4948,34 @@ static void *gl_video_dr_alloc_buffer(struct gl_video *p, size_t size)
     return buf->data;
 }
 
+// Copying smaller images costs nothing.
+#define DR_MIN_SIZE (256 * 1024)
+
+// Decoders read their pictures again for the next ones. That takes ages if the driver
+// maps the memory without a cache, and whether it does depends on the driver, the system
+// and the buffer. So try it: reading at least 1 GB/s is normal even for slow processors,
+// and 0.2 GB/s is a lot without a cache.
+static bool is_memory_cached(const uint8_t *data, size_t size)
+{
+    enum { BLOCK = DR_MIN_SIZE / 4 };
+    mp_assert(size >= DR_MIN_SIZE);
+
+    uint8_t *tmp = talloc_size(NULL, BLOCK);
+    int64_t best = INT64_MAX;
+    for (int n = 0; n < 8; n++) {
+        // Every place twice: the first time, the system may have to map it
+        int64_t start = mp_raw_time_ns();
+        memcpy(tmp, data + size / 4 * (n / 2), BLOCK);
+        best = MPMIN(best, mp_raw_time_ns() - start);
+        // Don't let the compiler skip it
+        static volatile uint8_t sink;
+        sink = tmp[n * 100];
+        (void)sink;
+    }
+    talloc_free(tmp);
+    return best < BLOCK;
+}
+
 static void gl_video_dr_free_buffer(void *opaque, uint8_t *data)
 {
     struct gl_video *p = opaque;
@@ -4851,6 +4984,8 @@ static void gl_video_dr_free_buffer(void *opaque, uint8_t *data)
         struct dr_buffer *buffer = &p->dr_buffers[n];
         if (buffer->buf->data == data) {
             mp_assert(!buffer->mpi); // can't be freed while it has a ref
+            for (int i = 0; i < MP_ARRAY_SIZE(buffer->tex); i++)
+                ra_tex_free(p->ra, &buffer->tex[i]);
             ra_buf_free(p->ra, &buffer->buf);
             MP_TARRAY_REMOVE_AT(p->dr_buffers, p->num_dr_buffers, n);
             return;
@@ -4863,13 +4998,6 @@ static void gl_video_dr_free_buffer(void *opaque, uint8_t *data)
 struct mp_image *gl_video_get_image(struct gl_video *p, int imgfmt, int w, int h,
                                     int stride_align, int flags)
 {
-    if (flags & VO_DR_FLAG_HOST_CACHED) {
-        if (p->ra->caps & RA_CAP_SLOW_DR) {
-            MP_VERBOSE(p, "DR path suspected slow/uncached, disabling.\n");
-            return NULL;
-        }
-    }
-
     if (!gl_video_check_format(p, imgfmt))
         return NULL;
 
@@ -4878,7 +5006,35 @@ struct mp_image *gl_video_get_image(struct gl_video *p, int imgfmt, int w, int h
         return NULL;
 
     int alloc_size = size + stride_align;
-    void *ptr = gl_video_dr_alloc_buffer(p, alloc_size);
+    if (alloc_size < DR_MIN_SIZE)
+        return NULL;
+
+    // What doesn't work for one video can work for the next one.
+    if (p->dr_imgfmt != imgfmt || p->dr_w != w) {
+        p->dr_imgfmt = imgfmt;
+        p->dr_w = w;
+        p->dr_mode = DR_MODE_SAMPLED;
+        p->dr_checked = false;
+    }
+
+    void *ptr = NULL;
+    while (p->dr_mode < DR_MODE_NONE) {
+        ptr = gl_video_dr_alloc_buffer(p, alloc_size, p->dr_mode == DR_MODE_SAMPLED);
+        if (ptr && (flags & VO_DR_FLAG_HOST_CACHED) && !p->dr_checked) {
+            p->dr_checked = is_memory_cached(ptr, alloc_size);
+            MP_VERBOSE(p, "Memory for %s images is %s to read.\n",
+                       p->dr_mode == DR_MODE_SAMPLED ? "sampled" : "uploaded",
+                       p->dr_checked ? "fast" : "slow");
+            if (!p->dr_checked) {
+                gl_video_dr_free_buffer(p, ptr);
+                ptr = NULL;
+            }
+        }
+        if (ptr)
+            break;
+        p->dr_mode++;
+        p->dr_checked = false;
+    }
     if (!ptr)
         return NULL;
 

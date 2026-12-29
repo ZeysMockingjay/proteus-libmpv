@@ -21,6 +21,11 @@
 #include <assert.h>
 #include <stdbool.h>
 
+#include "config.h"
+#if HAVE_POSIX
+#include <sys/mman.h>
+#endif
+
 #include <libavcodec/avcodec.h>
 #include <libavformat/version.h>
 #include <libavutil/common.h>
@@ -263,6 +268,7 @@ typedef struct lavc_ctx {
     bool dr_failed;
     struct mp_image_pool *dr_pool;
     int dr_imgfmt, dr_w, dr_h, dr_stride_align;
+    bool dr_used; // the decoder has got at least one image like that
 
     struct mp_decoder public;
 } vd_ffmpeg_ctx;
@@ -1172,6 +1178,49 @@ static enum AVPixelFormat get_format_hwdec(struct AVCodecContext *avctx,
     return select;
 }
 
+// malloc() would keep the memory of frames for later after it is freed, and with several
+// decoder threads, that can be a lot.
+#if HAVE_POSIX && defined(MAP_ANONYMOUS)
+static void *alloc_frame_memory(size_t size)
+{
+    void *ptr = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return ptr == MAP_FAILED ? NULL : ptr;
+}
+
+static void free_frame_memory(void *opaque, uint8_t *data)
+{
+    munmap(data, (size_t)(uintptr_t)opaque);
+}
+#else
+static void *alloc_frame_memory(size_t size)
+{
+    return av_malloc(size);
+}
+
+static void free_frame_memory(void *opaque, uint8_t *data)
+{
+    av_free(data);
+}
+#endif
+
+// An image in normal memory, with the same layout as the ones of the VO.
+static struct mp_image *alloc_normal_image(int imgfmt, int w, int h, int stride_align)
+{
+    int size = mp_image_get_alloc_size(imgfmt, w, h, stride_align);
+    if (size < 0 || size > INT_MAX - stride_align)
+        return NULL;
+    size += stride_align;
+    void *ptr = alloc_frame_memory(size);
+    if (!ptr)
+        return NULL;
+    struct mp_image *img =
+        mp_image_from_buffer(imgfmt, w, h, stride_align, ptr, size,
+                             (void *)(uintptr_t)size, free_frame_memory);
+    if (!img)
+        free_frame_memory((void *)(uintptr_t)size, ptr);
+    return img;
+}
+
 static int get_buffer2_direct(AVCodecContext *avctx, AVFrame *pic, int flags)
 {
     struct mp_filter *vd = avctx->opaque;
@@ -1214,6 +1263,7 @@ static int get_buffer2_direct(AVCodecContext *avctx, AVFrame *pic, int flags)
         p->dr_w = w;
         p->dr_h = h;
         p->dr_stride_align = stride_align;
+        p->dr_used = false;
         MP_DBG(p, "DR parameter change to %dx%d %s align=%d\n", w, h,
                mp_imgfmt_to_name(imgfmt), stride_align);
     }
@@ -1225,8 +1275,19 @@ static int get_buffer2_direct(AVCodecContext *avctx, AVFrame *pic, int flags)
         MP_DBG(p, "Allocating new%s DR image...\n", host_cached ? " (host-cached)" : "");
         img = vo_get_image(p->vo, imgfmt, w, h, stride_align, dr_flags);
         if (!img) {
-            MP_DBG(p, "...failed..\n");
-            goto fallback;
+            // Some decoders (H.264) take the stride of a frame for its reference frames
+            // too. So after the first image, all others need the same layout, and the
+            // default allocator has a different one.
+            bool later = vo_get_image_later(p->vo);
+            if (later || p->dr_used)
+                img = alloc_normal_image(imgfmt, w, h, stride_align);
+            if (!img) {
+                MP_DBG(p, "...failed..\n");
+                goto fallback;
+            }
+            // Not pooled, because the next frames probably don't need it anymore.
+            if (later)
+                goto done;
         }
 
         // Now make the mp_image part of the pool. This requires doing magic to
@@ -1237,6 +1298,9 @@ static int get_buffer2_direct(AVCodecContext *avctx, AVFrame *pic, int flags)
         if (!img)
             goto fallback;
     }
+
+done:
+    p->dr_used = true;
 
     // get_buffer2 callers seem very unappreciative of overwriting pic with a
     // new reference. The AVCodecContext.get_buffer2 comments tell us exactly

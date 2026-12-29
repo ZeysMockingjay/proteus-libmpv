@@ -12,8 +12,12 @@
 //     --fast        play as fast as possible instead of in real time
 //     --seeks N     measure N seeks instead of playing
 //     --hash N      print a fingerprint of each of the first N pictures instead of measuring
+//     --race N      the same for N pictures at full speed, while the graphics chip is far behind.
+//                   Shows if a picture is overwritten while it is still being read.
 //     --advanced    use MPV_RENDER_PARAM_ADVANCED_CONTROL (allows direct rendering)
 //     --noblock     don't let mpv_render_context_render() wait for the time of the frame
+//     --then FILE   play another file for two seconds afterwards, to test the change
+//     --shot FILE   write a screenshot at the end, and close everything meanwhile
 //     --renderer X  gpu or gpu-next (default: what mpv takes by itself)
 //     --refresh N   draw at most N times a second, like a screen does (default: no limit)
 #define _GNU_SOURCE
@@ -70,6 +74,13 @@ static double part(double *v, int n, double p)
     return v[(int)lrint((n - 1) * p)];
 }
 
+static uint64_t fingerprint(const uint8_t *pixels, size_t n)
+{
+    uint64_t f = 1469598103934665603ull;
+    for (size_t i = 0; i < n; i++) f = (f ^ ((const uint64_t *)pixels)[i]) * 1099511628211ull;
+    return f;
+}
+
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wake_up;
 static bool redraw, events;
@@ -80,8 +91,8 @@ static void *proc(void *ctx, const char *name) { return (void *)eglGetProcAddres
 int main(int argc, char **argv)
 {
     double seconds = 6, warmup = 1, refresh = 0, pause_s = 0.7, wait_s = 0.3, skip = 0, ahead = -1, t_last = 0, t_hold = 0;
-    int w = 1920, h = 1080, seeks = 0, hashes = 0, advanced = 0, block = 1, fast = 0, a = 1;
-    const char *renderer = NULL;
+    int w = 1920, h = 1080, seeks = 0, hashes = 0, race = 0, advanced = 0, block = 1, fast = 0, a = 1;
+    const char *renderer = NULL, *then = NULL, *shot = NULL;
     for (; a < argc && !strncmp(argv[a], "--", 2); a++) {
         const char *o = argv[a] + 2;
         if (!strcmp(o, "fast")) fast = 1;
@@ -96,9 +107,12 @@ int main(int argc, char **argv)
         else if (!strcmp(o, "skip")) skip = atof(argv[++a]);
         else if (!strcmp(o, "refresh")) refresh = atof(argv[++a]);
         else if (!strcmp(o, "renderer")) renderer = argv[++a];
+        else if (!strcmp(o, "then")) then = argv[++a];
+        else if (!strcmp(o, "shot")) shot = argv[++a];
         else if (!strcmp(o, "size")) sscanf(argv[++a], "%dx%d", &w, &h);
         else if (!strcmp(o, "seeks")) seeks = atoi(argv[++a]);
         else if (!strcmp(o, "hash")) hashes = atoi(argv[++a]);
+        else if (!strcmp(o, "race")) race = atoi(argv[++a]), fast = 1;
         else die("unknown option");
     }
     if (a >= argc)
@@ -132,6 +146,21 @@ int main(int argc, char **argv)
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    // One texture for each picture, and two big ones to keep the graphics chip busy
+    GLuint *race_fbo = calloc(race + 2, sizeof(*race_fbo));
+    for (int n = 0; race && n < race + 2; n++) {
+        GLuint t;
+        glGenTextures(1, &t);
+        glBindTexture(GL_TEXTURE_2D, t);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, n < race ? w : 4096, n < race ? h : 4096, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glGenFramebuffers(1, &race_fbo[n]);
+        glBindFramebuffer(GL_FRAMEBUFFER, race_fbo[n]);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+    int raced = 0;
 
     double t0 = now();
     mpv_handle *mpv = mpv_create();
@@ -149,6 +178,8 @@ int main(int argc, char **argv)
         mpv_set_option_string(mpv, "framedrop", "no");
         mpv_set_option_string(mpv, "loop-file", "inf");
     }
+    if (race)
+        mpv_set_option_string(mpv, "dither", "no");
     if (hashes) {
         mpv_set_option_string(mpv, "pause", "yes");
         mpv_set_option_string(mpv, "audio", "no");
@@ -250,6 +281,15 @@ int main(int argc, char **argv)
                 mpv_render_context_get_info(rc, (mpv_render_param){MPV_RENDER_PARAM_NEXT_FRAME_INFO, &info});
                 bool picture = (info.flags & MPV_RENDER_FRAME_INFO_PRESENT) && !(info.flags & MPV_RENDER_FRAME_INFO_REDRAW);
                 bool ask = q_in - q_out < 60;
+                if (race && picture && raced < race) {
+                    target.fbo = race_fbo[raced++];
+                    for (int n = 0; n < 4; n++) {
+                        glBindFramebuffer(GL_READ_FRAMEBUFFER, race_fbo[race + n % 2]);
+                        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, race_fbo[race + !(n % 2)]);
+                        glBlitFramebuffer(0, 0, 4096, 4096, 1, 1, 4095, 4095, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+                    }
+                    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                }
                 if (ask) glQueryCounter(queries[q_in % 64 * 2], GL_TIMESTAMP);
                 double before = now();
                 mpv_render_context_render(rc, params);
@@ -257,7 +297,7 @@ int main(int argc, char **argv)
                 if (ask) glQueryCounter(queries[q_in++ % 64 * 2 + 1], GL_TIMESTAMP);
                 glFlush();
                 if (steps && (!t_first || seeking)) fprintf(stderr, "%6.1f  drawing took %.1f, picture: %d, flags %d\n", (after - (seeking ? t_seek : t_load)) * 1e3, (after - before) * 1e3, picture, (int)info.flags);
-                if (picture && (!t_first || sought)) {
+                if (picture && !race && (!t_first || sought)) {
                     glFinish();     // the picture is only there once the graphics chip is done
                     if (!t_first) {
                         t_first = now() - t_load;
@@ -294,17 +334,28 @@ int main(int argc, char **argv)
             }
         }
         double t = now();
-        if (t - t_load > 20 && !t_first) failed = true, done = 1;
+        if (t - t_load > 20 && !t_first && !raced) failed = true, done = 1;
+        if (race && raced == race) {
+            double behind = now();
+            glFinish();
+            behind = now() - behind;
+            pixels = malloc(w * h * 4);
+            for (int n = 0; n < race; n++) {
+                glBindFramebuffer(GL_FRAMEBUFFER, race_fbo[n]);
+                glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+                printf("%03d %016llx\n", n, (unsigned long long)fingerprint(pixels, (size_t)w * h / 2));
+            }
+            printf("{\"ok\":true,\"behind_ms\":%.0f,\"took_ms\":%.0f}\n", behind * 1e3, (now() - t_load) * 1e3);
+            break;
+        }
         if (hashes && playing && !stepping && t > t_hash) {
             // One step at a time, and only once its picture was drawn, or the time doesn't fit the picture
             glBindFramebuffer(GL_FRAMEBUFFER, fbo);
             glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
-            uint64_t f = 1469598103934665603ull;
-            for (size_t i = 0; i < (size_t)w * h / 2; i++) f = (f ^ ((uint64_t *)pixels)[i]) * 1099511628211ull;
             double pos = 0;
             mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &pos);
-            printf("%.3f %016llx\n", pos, (unsigned long long)f);
+            printf("%.3f %016llx\n", pos, (unsigned long long)fingerprint(pixels, (size_t)w * h / 2));
             if (getenv("BENCH_DUMP") && *getenv("BENCH_DUMP")) {
                 char name[512];
                 snprintf(name, sizeof(name), "%s-%03d.rgba", getenv("BENCH_DUMP"), hashed);
@@ -349,7 +400,7 @@ int main(int argc, char **argv)
         }
     }
     double took = now() - t_start, used = cpu() - c_start, drew = thread_cpu() - r_start;
-    if (!hashes) {
+    if (!hashes && !race) {
         int64_t drops = 0, late = 0, dec = 0;
         mpv_get_property(mpv, "frame-drop-count", MPV_FORMAT_INT64, &drops);
         mpv_get_property(mpv, "decoder-frame-drop-count", MPV_FORMAT_INT64, &dec);
@@ -369,6 +420,22 @@ int main(int argc, char **argv)
                    part(gaps, gaps_n, .5), part(gaps, gaps_n, .99), (long long)(drops - drops0 + dec - dec0), (long long)(late - late0));
         }
         printf(",\"memory_mb\":%.0f}\n", u.ru_maxrss / 1024.0);
+    }
+    if (then) {     // another film with the same render context
+        mpv_command(mpv, (const char *[]){"loadfile", then, NULL});
+        for (double end = now() + 2; now() < end;) {
+            mpv_render_context_update(rc);
+            mpv_render_context_render(rc, (mpv_render_param[]){
+                {MPV_RENDER_PARAM_OPENGL_FBO, &(mpv_opengl_fbo){fbo, w, h, 0}}, {0}});
+            glFinish();
+            for (mpv_event *e; (e = mpv_wait_event(mpv, 0))->event_id;)
+                if (e->event_id == MPV_EVENT_LOG_MESSAGE)
+                    fprintf(stderr, "[%s] %s", ((mpv_event_log_message *)e->data)->prefix, ((mpv_event_log_message *)e->data)->text);
+        }
+    }
+    if (shot) {     // is still being written while everything is closed
+        mpv_command_async(mpv, 0, (const char *[]){"screenshot-to-file", shot, "video", NULL});
+        usleep(30000);
     }
     mpv_render_context_free(rc);
     mpv_terminate_destroy(mpv);
