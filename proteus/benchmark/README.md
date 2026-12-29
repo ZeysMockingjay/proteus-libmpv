@@ -4,27 +4,27 @@ Both versions are built with the same compiler, options, ffmpeg 7.1.3 and libpla
 
 | Median (range) | mpv 0.42 | Proteus libmpv |
 |---|---|---|
-| First picture, 1080p H.264 | 164 ms (162 ms to 177 ms) | 56 ms (50 ms to 67 ms) |
-| Graphics chip for each picture, 1080p H.264 | 9.2 ms (9.1 ms to 9.4 ms) | 6.6 ms (6.6 ms to 6.6 ms) |
-| Processor, 1080p H.264 | 4.4 % (4.3 % to 4.7 %) | 4.1 % (3.9 % to 4.2 %) |
-| Memory, 1080p H.264 | 153 MB (153 MB to 153 MB) | 128 MB (128 MB to 129 MB) |
-| First picture, 1080p HEVC, 10 bit | 212 ms (211 ms to 216 ms) | 80 ms (79 ms to 146 ms) |
-| Graphics chip for each picture, 1080p HEVC, 10 bit | 9.7 ms (9.5 ms to 10.0 ms) | 6.7 ms (6.6 ms to 6.7 ms) |
-| Processor, 1080p HEVC, 10 bit | 72.4 % (71.2 % to 73.7 %) | 67.2 % (64.6 % to 69.2 %) |
-| Memory, 1080p HEVC, 10 bit | 213 MB (212 MB to 217 MB) | 205 MB (204 MB to 211 MB) |
-| First picture, 1080p HDR | 243 ms (241 ms to 252 ms) | 86 ms (82 ms to 95 ms) |
-| Graphics chip for each picture, 1080p HDR | 26.2 ms (25.7 ms to 26.5 ms) | 10.4 ms (7.6 ms to 10.6 ms) |
-| Processor, 1080p HDR | 71.8 % (71.2 % to 72.8 %) | 66.4 % (65.5 % to 66.9 %) |
-| Memory, 1080p HDR | 214 MB (214 MB to 214 MB) | 206 MB (205 MB to 206 MB) |
-| First picture, 4K HEVC | 360 ms (359 ms to 375 ms) | 182 ms (180 ms to 207 ms) |
-| Graphics chip for each picture, 4K HEVC | 26.7 ms (25.2 ms to 27.0 ms) | 13.8 ms (13.5 ms to 14.1 ms) |
-| Processor, 4K HEVC | 7.1 % (6.7 % to 7.3 %) | 6.4 % (6.2 % to 6.6 %) |
-| Memory, 4K HEVC | 245 MB (244 MB to 245 MB) | 180 MB (180 MB to 180 MB) |
-| Jump, 1080p H.264 | 23 ms (22 ms to 23 ms) | 16 ms (15 ms to 20 ms) |
-| Jump, 1080p HEVC, 10 bit | 110 ms (108 ms to 111 ms) | 60 ms (58 ms to 61 ms) |
-| First picture, distant server | 785 ms (783 ms to 806 ms) | 405 ms (402 ms to 405 ms) |
-| First picture in the middle of the film, distant server | 1187 ms (1185 ms to 1189 ms) | 496 ms (496 ms to 496 ms) |
-| Jump, distant server | 210 ms (208 ms to 212 ms) | 110 ms (110 ms to 115 ms) |
+| First picture, 1080p H.264 | 169 ms (166 ms to 170 ms) | 52 ms (47 ms to 67 ms) |
+| Graphics chip for each picture, 1080p H.264 | 9.2 ms (8.9 ms to 9.6 ms) | 6.6 ms (6.5 ms to 6.7 ms) |
+| Processor, 1080p H.264 | 4.5 % (4.4 % to 4.7 %) | 4.0 % (3.8 % to 4.2 %) |
+| Memory, 1080p H.264 | 157 MB (157 MB to 157 MB) | 132 MB (132 MB to 132 MB) |
+| First picture, 1080p HEVC, 10 bit | 224 ms (219 ms to 228 ms) | 85 ms (79 ms to 95 ms) |
+| Graphics chip for each picture, 1080p HEVC, 10 bit | 9.8 ms (9.6 ms to 9.9 ms) | 7.0 ms (6.9 ms to 7.0 ms) |
+| Processor, 1080p HEVC, 10 bit | 72.1 % (71.9 % to 74.2 %) | 60.2 % (59.6 % to 61.6 %) |
+| Memory, 1080p HEVC, 10 bit | 216 MB (216 MB to 216 MB) | 214 MB (214 MB to 215 MB) |
+| First picture, 1080p HDR | 244 ms (243 ms to 250 ms) | 102 ms (96 ms to 109 ms) |
+| Graphics chip for each picture, 1080p HDR | 26.5 ms (26.3 ms to 26.7 ms) | 12.1 ms (11.7 ms to 12.1 ms) |
+| Processor, 1080p HDR | 72.7 % (72.1 % to 75.7 %) | 61.5 % (59.7 % to 62.7 %) |
+| Memory, 1080p HDR | 218 MB (218 MB to 224 MB) | 215 MB (215 MB to 216 MB) |
+| First picture, 4K HEVC | 393 ms (382 ms to 410 ms) | 204 ms (189 ms to 221 ms) |
+| Graphics chip for each picture, 4K HEVC | 27.0 ms (26.9 ms to 27.5 ms) | 13.8 ms (13.7 ms to 14.0 ms) |
+| Processor, 4K HEVC | 7.0 % (6.8 % to 7.2 %) | 6.2 % (5.9 % to 6.6 %) |
+| Memory, 4K HEVC | 249 MB (248 MB to 249 MB) | 184 MB (184 MB to 184 MB) |
+| Jump, 1080p H.264 | 23 ms (21 ms to 23 ms) | 16 ms (15 ms to 16 ms) |
+| Jump, 1080p HEVC, 10 bit | 109 ms (102 ms to 111 ms) | 59 ms (58 ms to 61 ms) |
+| First picture, distant server | 790 ms (785 ms to 816 ms) | 404 ms (403 ms to 406 ms) |
+| First picture in the middle of the film, distant server | 1192 ms (1189 ms to 1192 ms) | 496 ms (494 ms to 502 ms) |
+| Jump, distant server | 212 ms (209 ms to 212 ms) | 111 ms (110 ms to 115 ms) |
 
 - **First picture** is the time from opening the file until the first picture is drawn. It includes everything: finding the tracks, starting the decoder and preparing the graphics chip.
 - **Jump** is the time from the command until the new picture is drawn, to the keyframe before the chosen moment (`hr-seek=no`). The film is held shortly before, so that no older picture is mistaken for the new one. The numbers of earlier versions of this page were measured without that, and can't be compared.
@@ -33,7 +33,22 @@ Both versions are built with the same compiler, options, ffmpeg 7.1.3 and libpla
 - **Graphics chip for each picture** is measured with OpenGL time stamps. The chip clocks down when it has little to do, so these numbers show how much work there is, not how fast it could be.
 - **Processor**: 100 % is one core. Films with 10 bit colours are decoded on the processor on this laptop, and that's the job of ffmpeg, not of libmpv.
 
-Measured on 28 December 2026 on a ThinkPad X260 (Core i7-6500U, HD Graphics 520) with Mesa 26.2, in turns, so that both versions get the same conditions.
+Measured on 29 December 2026 on a ThinkPad X260 (Core i7-6500U, HD Graphics 520) with Mesa 26.2, in turns, so that both versions get the same conditions.
+
+## Without a copy
+
+A software decoder of ffmpeg usually gets its memory from ffmpeg. mpv then copies each picture into a buffer of the graphics driver, and the graphics chip copies it again into a texture. For a 10 bit film in 1080p, that is 150 MB a second, twice.
+
+Now the decoder writes into memory that the graphics chip can sample directly: a linear buffer from GBM, which is used as a texture through dma-buf and EGL.
+
+- **It never waits.** Only the drawing thread can make such buffers. It does that when it has nothing else to do, and until then, the decoder uses normal memory.
+- **Nothing is overwritten too early.** The decoder reads its last pictures again for the next ones, but only writes into one again after a fence says that the graphics chip is done with it. `renderbench --race` draws as fast as it can while the chip is 220 ms behind: all 100 pictures were right. With the fence taken out as a test, 76 to 79 of 100 were damaged.
+- **It is measured, not guessed.** On some graphics cards, such memory is very slow to read for the processor. mpv decides that by the name of the vendor. Here, the first buffer is read for a moment, and if it is slow, the next way is tried: a buffer that is uploaded, then normal memory.
+- **The picture is the same.** 20 films and clips gave the same pictures as before, with 8 to 12 bits, 4:2:0 to 4:4:4, odd sizes, interlaced and gray, from H.264, HEVC, VP9, AV1, MPEG-2, MPEG-4, ProRes, FFV1 and MJPEG, and also with every way of falling back forced.
+
+With the ordinary ffmpeg, the 10 bit film needs 17 % less of the processor than with mpv 0.42. The drawing thread, which an app usually shares with its window, works 0.8 instead of 2.5 ms for each picture. In return, the graphics chip needs 0.3 ms more for each picture than in the version before, and 1.7 ms more with HDR, because it reads the picture in rows instead of tiles. AV1 is not part of it, because dav1d brings its own memory.
+
+This works on Linux with EGL. Direct3D and macOS use the way from before.
 
 ## Is the picture the same?
 
@@ -62,7 +77,7 @@ The small differences are on purpose: mpv 0.42 rounds down a little, and this ve
 - **HD:** half floats round down, which tints greys a little. 16 bit integers don't.
 - **DVD:** mpv 0.42 shows these colours as if they were those of HD. Now they are converted if the film says what it uses. If it doesn't, mpv only guesses from the size, and nothing is changed.
 - **Dolby Vision:** profile 5 has no picture that other players could show, and turned out green and purple. [`dolbyvision.c`](dolbyvision.c) makes such a film. 90 % of its fields are within 0.2 of libplacebo's result, before tone mapping. Films with an HDR10 base (profile 7 and 8) use that, as before.
-- **HDR:** the brightest spot of each picture is now measured in a small pass of its own, before the picture is drawn. For each picture in 1080p, the graphics chip needs 10 ms, and 26 with mpv 0.42, and the first picture of a new scene already has the right brightness. The result differs by 0.1 to 0.3 of 255 on average.
+- **HDR:** the brightest spot of each picture is now measured in a small pass of its own, before the picture is drawn. For each picture in 1080p, the graphics chip needs 12 ms, and 26 with mpv 0.42, and the first picture of a new scene already has the right brightness. The result differs by 0.1 to 0.3 of 255 on average.
 
 `gpu-next` needs 1.4 to 2 times as long for the same films on this laptop. It can still be chosen with `MPV_RENDER_PARAM_RENDERER`.
 
@@ -75,6 +90,7 @@ With PipeWire, the position of the sound only moves once per cycle, which can be
 - All 43 tests of mpv pass, one of them is new. The previous version also passed them with the address and undefined behaviour sanitizers.
 - `libmpv-lifetime`, the test that loads, starts, stops and unloads libmpv, crashed in 4 of 48 runs with mpv 0.42, and in 0 of 176 runs with this version.
 - Playing and jumping with the address, undefined behaviour and thread sanitizers finds nothing in libmpv. It did find one harmless mistake in mpv 0.42, which is fixed here.
+- The memory that the decoder shares with the graphics chip was tested with both kinds of sanitizers as well: while playing, jumping, changing films and closing in the middle of a screenshot. 240 quick film changes in Proteus end with no more memory than the version before.
 - Films from servers that hang, close the connection, allow only one, or don't know how to start in the middle show exactly the same pictures as from the disk.
 
 ## Repeat it
