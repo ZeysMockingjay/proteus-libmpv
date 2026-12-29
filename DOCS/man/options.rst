@@ -5773,6 +5773,10 @@ Cache
     Maximum number of frames (video) or samples (audio) of the queue. The audio
     size may be exceeded by about 1 frame.
 
+    Frames of a hardware decoder are limited to 1, because it has only few
+    surfaces. So the queue can be enabled in general, and makes a difference
+    if the CPU has to decode.
+
     See ``--list-options`` for defaults and value range.
 
 ``--vd-queue-max-secs=<seconds>``, ``--ad-queue-max-secs``

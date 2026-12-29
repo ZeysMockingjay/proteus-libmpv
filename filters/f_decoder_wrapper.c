@@ -164,6 +164,7 @@ struct priv {
     struct dec_wrapper_opts *opts;
     struct dec_queue_opts *queue_opts;
     struct mp_stream_info stream_info;
+    bool queue_hw_frames; // the queue holds frames of a hardware decoder
 
     struct mp_codec_params *codec;
     struct mp_decoder *decoder;
@@ -1096,6 +1097,8 @@ static void enqueue_backward_frame(struct priv *p, struct mp_frame frame)
     p->reverse_queue_complete = eof;
 }
 
+static void update_queue_config(struct priv *p);
+
 static void read_frame(struct priv *p)
 {
     struct mp_pin *pin = p->decf->ppins[0];
@@ -1198,6 +1201,14 @@ static void read_frame(struct priv *p)
     }
 
 output_frame:
+    if (p->queue && frame.type == MP_FRAME_VIDEO) {
+        struct mp_image *mpi = frame.data;
+        bool hw = IMGFMT_IS_HWACCEL(mpi->imgfmt);
+        if (hw != p->queue_hw_frames) {
+            p->queue_hw_frames = hw;
+            update_queue_config(p);
+        }
+    }
     process_output_frame(p, frame);
     p->eof_output = frame.type == MP_FRAME_EOF;
     mp_pin_in_write(pin, frame);
@@ -1214,6 +1225,9 @@ static void update_queue_config(struct priv *p)
         .max_samples = p->queue_opts->max_samples,
         .max_duration = p->queue_opts->max_duration,
     };
+    // Hardware decoders have few surfaces, and deliver in time without a queue.
+    if (p->queue_hw_frames)
+        cfg.max_samples = MPMIN(cfg.max_samples, 1);
     mp_async_queue_set_config(p->queue, cfg);
 }
 
