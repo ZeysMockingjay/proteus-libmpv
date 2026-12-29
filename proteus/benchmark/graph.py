@@ -21,6 +21,9 @@ CARDS = (
     ('1080p', 'gpu_ms', 'Graphics work, 1080p film', 'less', lambda v: f'{v:.1f} ms'),
     ('4k', 'gpu_ms', 'Graphics work, 4K film', 'less', lambda v: f'{v:.1f} ms'),
     ('far', 'first_ms', 'First picture from a distant server', 'faster', lambda v: f'{v:.0f} ms'),
+    ('1080p-10bit', 'cpu_percent', 'Playing HEVC with 10 bit', 'less', lambda v: f'{v:.0f} % CPU'),
+    ('1080p-10bit', 'draw_thread_ms', 'Drawing each picture of it', 'less', lambda v: f'{v:.1f} ms'),
+    ('hdr', 'gpu_ms', 'Graphics work, 1080p HDR film', 'less', lambda v: f'{v:.1f} ms'),
 )
 ROWS = [(test, key, f'{what}, {film}', show)
         for test, film in (('1080p', '1080p H.264'), ('1080p-10bit', '1080p HEVC, 10 bit'), ('hdr', '1080p HDR'), ('4k', '4K HEVC'))
@@ -35,6 +38,7 @@ ROWS += [(test, key, label, lambda v: f'{v:.0f} ms') for test, key, label in (
     ('far', 'first_ms', 'First picture, distant server'),
     ('far-resume', 'first_ms', 'First picture in the middle of the film, distant server'),
     ('far', 'seek_ms', 'Jump, distant server'))]
+ROWS += [('1080p-10bit', 'draw_thread_ms', 'Drawing thread for each picture, 1080p HEVC, 10 bit', lambda v: f'{v:.1f} ms')]
 
 
 def claim(old, new, word):
@@ -52,7 +56,7 @@ def card(theme, index, label, head, rows):
     left, right = x + PADDING, x + CARD - PADDING
     longest = max(value for _, value, _ in rows)
     parts = [
-        f'<rect x="{x:.1f}" y="{top}" width="{CARD:.1f}" height="{HEIGHT}" rx="16" fill="{theme["card"]}"/>',
+        f'<rect x="{x:.1f}" y="{top}" width="{CARD:.1f}" height="{HEIGHT}" rx="8" fill="{theme["card"]}"/>',
         f'<text x="{left:.1f}" y="{top + 36}" font-size="15" fill="{theme["dim"]}">{label}</text>',
         f'<text x="{left:.1f}" y="{top + 74}" font-size="32" font-weight="500" letter-spacing="-0.6" fill="{theme["own"]}">{head}</text>',
     ]

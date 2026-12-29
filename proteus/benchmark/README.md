@@ -25,6 +25,7 @@ Both versions are built with the same compiler, options, ffmpeg 7.1.3 and libpla
 | First picture, distant server | 790 ms (785 ms to 816 ms) | 404 ms (403 ms to 406 ms) |
 | First picture in the middle of the film, distant server | 1192 ms (1189 ms to 1192 ms) | 496 ms (494 ms to 502 ms) |
 | Jump, distant server | 212 ms (209 ms to 212 ms) | 111 ms (110 ms to 115 ms) |
+| Drawing thread for each picture, 1080p HEVC, 10 bit | 2.5 ms (2.4 ms to 2.5 ms) | 0.8 ms (0.8 ms to 0.9 ms) |
 
 - **First picture** is the time from opening the file until the first picture is drawn. It includes everything: finding the tracks, starting the decoder and preparing the graphics chip.
 - **Jump** is the time from the command until the new picture is drawn, to the keyframe before the chosen moment (`hr-seek=no`). The film is held shortly before, so that no older picture is mistaken for the new one. The numbers of earlier versions of this page were measured without that, and can't be compared.
