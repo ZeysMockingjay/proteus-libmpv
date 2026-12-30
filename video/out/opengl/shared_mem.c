@@ -61,6 +61,7 @@ struct gl_shared_mem {
     int fd;
     void *data;
     size_t size;
+    bool sync_unsupported;
 };
 
 static void destroy_ctx(void *ptr)
@@ -127,11 +128,20 @@ error:
 
 static void sync_mem(struct gl_shared_mem *mem, uint64_t flags)
 {
+    if (mem->sync_unsupported)
+        return;
+
     struct dma_buf_sync sync = { .flags = flags | DMA_BUF_SYNC_RW };
     int r;
     do {
         r = ioctl(mem->fd, DMA_BUF_IOCTL_SYNC, &sync);
     } while (r < 0 && (errno == EINTR || errno == EAGAIN));
+
+    if (r < 0 && errno == ENOTTY) {
+        mem->sync_unsupported = true;
+        mp_verbose(mem->ctx->log,
+                   "DMA-BUF synchronization is unsupported; skipping future sync calls for this buffer.\n");
+    }
 }
 
 void gl_shared_use_cpu(struct gl_shared_mem *mem)
