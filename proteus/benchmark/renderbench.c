@@ -220,7 +220,7 @@ int main(int argc, char **argv)
         if (mpv_command(mpv, (const char *[]){"prefetch", file, "4MiB", start, NULL}) < 0) die("prefetch failed");
         usleep(ahead * 1e6);
     }
-    double t_load = now(), t_first = 0, t_start = 0, c_start = 0, r_start = 0, t_seek = 0, last = 0;
+    double t_load = now(), t_sound = 0, t_first = 0, t_start = 0, c_start = 0, r_start = 0, t_seek = 0, last = 0;
     const char *cmd[] = {"loadfile", file, NULL};
     mpv_command_async(mpv, 0, cmd);
 
@@ -249,6 +249,8 @@ int main(int argc, char **argv)
 
         if (ev) {
             for (mpv_event *e; (e = mpv_wait_event(mpv, 0))->event_id;) {
+                // Both sound and picture are ready, and the sound output was told to begin
+                if (e->event_id == MPV_EVENT_PLAYBACK_RESTART && !t_sound) t_sound = now() - t_load;
                 if (steps && (!t_first || seeking)) fprintf(stderr, "%6.1f  %s\n", (now() - (seeking ? t_seek : t_load)) * 1e3, mpv_event_name(e->event_id));
                 if (e->event_id == MPV_EVENT_PLAYBACK_RESTART) {
                     playing = true;
@@ -419,6 +421,7 @@ int main(int argc, char **argv)
                    part(gpu_ms, gpu_n, .5), part(render_ms, frames, .5), part(render_ms, frames, .99),
                    part(gaps, gaps_n, .5), part(gaps, gaps_n, .99), (long long)(drops - drops0 + dec - dec0), (long long)(late - late0));
         }
+        if (t_sound) printf(",\"sound_ms\":%.1f", t_sound * 1e3);
         printf(",\"memory_mb\":%.0f}\n", u.ru_maxrss / 1024.0);
     }
     if (then) {     // another film with the same render context
