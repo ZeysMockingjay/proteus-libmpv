@@ -34,7 +34,7 @@ Both versions are built with the same compiler, options, ffmpeg 7.1.3 and libpla
 - **Graphics chip for each picture** is measured with OpenGL time stamps. The chip clocks down when it has little to do, so these numbers show how much work there is, not how fast it could be.
 - **Processor**: 100 % is one core. Films with 10 bit colours are decoded on the processor on this laptop, and that's the job of ffmpeg, not of libmpv.
 
-Measured on 31 December 2026 on a ThinkPad X260 (Core i7-6500U, HD Graphics 520) with Linux 7.3 and Mesa 26.2, in turns, so that both versions get the same conditions. Two days earlier, with an older kernel, both versions needed about a third of the processor for films that the graphics chip decodes, and jumped 5 to 40 ms sooner. The difference between them was about the same. [`audit-2026-12-31.md`](audit-2026-12-31.md) says what else was looked at, and why nothing had to change.
+Measured on 31 December 2026 on a ThinkPad X260 (Core i7-6500U, HD Graphics 520) with Linux 7.3 and Mesa 26.2 in its balanced power mode, in turns, so that both versions get the same conditions. Two days earlier, with an older kernel and perhaps another power mode, both versions needed about a third of the processor for films that the graphics chip decodes, and jumped 5 to 40 ms sooner. The difference between them was about the same. [`audit-2026-12-31.md`](audit-2026-12-31.md) says what else was looked at, and why nothing had to change.
 
 ## Without a copy
 
