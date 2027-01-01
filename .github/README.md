@@ -9,13 +9,13 @@ Films start and jump much sooner, the graphics chip has less to do, and the colo
 
 <sub>Based on <a href="https://github.com/mpv-player/mpv">mpv</a> 0.42 by the mpv developers</sub>
 
-<img src="../proteus/page/first-picture.webp" alt="Two players open the same film, slowed down ten times. The first picture appears after 52 milliseconds with this version, and after 169 milliseconds with mpv 0.42" width="760" />
+<img src="../proteus/page/first-picture.webp" alt="Two players open the same film, slowed down ten times. The first picture appears after 51 milliseconds with this version, and after 155 milliseconds with mpv 0.42" width="760" />
 
 <sub>Drawn from the measured times, with a test film.</sub>
 
 <br />
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="../proteus/page/comparison-dark.svg" /><img src="../proteus/page/comparison-light.svg" alt="Compared with mpv 0.42: the first picture of a film appears after 53 instead of 169 milliseconds, and after 419 instead of 827 if the film is on a distant server. A jump takes 29 instead of 35 milliseconds, and 131 instead of 217 on a distant server. For each picture, the graphics chip works 6.2 instead of 10.2 milliseconds with a 1080p film, and 10.3 instead of 26.1 milliseconds with a 4K film." width="1000" /></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="../proteus/page/comparison-dark.svg" /><img src="../proteus/page/comparison-light.svg" alt="Compared with mpv 0.42: the first picture of a film appears after 51 instead of 155 milliseconds, and after 401 instead of 780 if the film is on a distant server. A jump takes 16 instead of 20 milliseconds, and 112 instead of 210 on a distant server. For each picture, the graphics chip works 6.1 instead of 6.7 milliseconds with a 1080p film, and 7.0 instead of 23.6 milliseconds with a 4K film." width="1000" /></picture>
 
 <sub>Measured on a laptop from 2016 (Core i7-6500U, HD Graphics 520), with the second connection for the distant server. [All numbers, and how to repeat the test](../proteus/benchmark/README.md)</sub>
 
